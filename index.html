@@ -1,0 +1,3119 @@
+<!--LEGAL-DNA:{"jurisdiction":"US/MN/Baxter","export_tag":"EAR99","spdx":"MIT","artifact_time":1766186111894,"def_pub":"OIN","consent_req":true,"city":"Baxter"}-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>OmniPaste vNext — GitHub Deployer (Legal DNA, Baxter MN)</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d10" />
+
+  <!--
+    OmniPaste vNext (single-file, no external deps)
+    Changelog (from v4.2):
+    - Strict CSP (nonce), no inline handlers, no unsafe-eval
+    - Token security: session mode + encrypted local persistence (WebCrypto AES-GCM + PBKDF2)
+    - No token autofill into visible field unless explicitly enabled
+    - Sandboxed preview iframe by default; optional scripts toggle with warning
+    - GitHub API correctness: repo exists flow, branch detection, contents SHA handling, Pages enable/update + polling
+    - Retry/backoff, timeouts, cancel; better step errors with status + message
+    - Mobile-first instrument panel UI; file picker; structured logs; status bar; diagnostics
+    - Multi-file commit UI (text + optional binary via file pick, includes favicon/manifest convenience)
+    - Export injected HTML download + clipboard fallback
+  -->
+
+  <!-- CSP: allow network only to GitHub API; sandbox preview via blob; no third-party calls -->
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'none';
+    base-uri 'none';
+    object-src 'none';
+    frame-ancestors 'none';
+    form-action 'none';
+    connect-src https://api.github.com;
+    img-src 'self' data: blob:;
+    media-src 'self' data: blob:;
+    frame-src blob:;
+    child-src blob:;
+    style-src 'nonce-czQyT21uaVBhc3RlVk5leHQ=';
+    script-src 'nonce-czQyT21uaVBhc3RlVk5leHQ=';
+  ">
+
+  <style nonce="czQyT21uaVBhc3RlVk5leHQ=">
+    :root{
+      --bg:#0b0d10;
+      --panel:#0f141a;
+      --panel2:#101923;
+      --text:#d7e6ff;
+      --muted:#93a7c2;
+      --line:#1c2a3a;
+      --accent:#2bf6d6;
+      --good:#33ff99;
+      --warn:#ffd166;
+      --bad:#ff4d6d;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      --sans: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      --r:14px;
+      --pad:12px;
+      --pad2:16px;
+      --shadow: 0 10px 30px rgba(0,0,0,.35);
+      --focus: 0 0 0 3px rgba(43,246,214,.25);
+    }
+
+    *{ box-sizing:border-box; }
+    html,body{ height:100%; }
+    body{
+      margin:0;
+      background: radial-gradient(1200px 800px at 20% -10%, rgba(43,246,214,.10), transparent 55%),
+                  radial-gradient(900px 700px at 120% 10%, rgba(64,140,255,.10), transparent 60%),
+                  var(--bg);
+      color:var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      overflow-x:hidden;
+    }
+
+    a{ color: var(--accent); text-decoration: none; }
+    a:hover{ text-decoration: underline; }
+    code, pre, textarea, input, .mono { font-family: var(--mono); }
+
+    .app{
+      min-height:100%;
+      display:flex;
+      flex-direction:column;
+    }
+
+    header{
+      position:sticky;
+      top:0;
+      z-index:50;
+      backdrop-filter: blur(10px);
+      background: linear-gradient(to bottom, rgba(11,13,16,.92), rgba(11,13,16,.75));
+      border-bottom:1px solid rgba(28,42,58,.7);
+    }
+
+    .topbar{
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      gap:12px;
+      padding: 12px max(12px, env(safe-area-inset-left)) 10px max(12px, env(safe-area-inset-right));
+    }
+
+    .brand{
+      display:flex;
+      flex-direction:column;
+      gap:2px;
+      min-width:0;
+    }
+
+    .brand .title{
+      font-weight:700;
+      letter-spacing:.2px;
+      font-size:14px;
+      line-height:1.2;
+      white-space:nowrap;
+      overflow:hidden;
+      text-overflow:ellipsis;
+    }
+
+    .brand .sub{
+      color:var(--muted);
+      font-size:12px;
+      line-height:1.2;
+      white-space:nowrap;
+      overflow:hidden;
+      text-overflow:ellipsis;
+    }
+
+    .statusbar{
+      display:flex;
+      align-items:center;
+      gap:10px;
+      padding: 8px max(12px, env(safe-area-inset-left)) 10px max(12px, env(safe-area-inset-right));
+      border-top:1px solid rgba(28,42,58,.55);
+    }
+
+    .pill{
+      display:inline-flex;
+      align-items:center;
+      gap:8px;
+      padding: 7px 10px;
+      border:1px solid rgba(28,42,58,.8);
+      border-radius: 999px;
+      background: rgba(15,20,26,.6);
+      font-size:12px;
+      color: var(--muted);
+      min-width:0;
+    }
+
+    .dot{
+      width:10px;height:10px;border-radius:50%;
+      background: var(--muted);
+      box-shadow: 0 0 0 3px rgba(147,167,194,.12);
+      flex:0 0 auto;
+    }
+
+    .dot.good{ background: var(--good); box-shadow: 0 0 0 3px rgba(51,255,153,.14); }
+    .dot.warn{ background: var(--warn); box-shadow: 0 0 0 3px rgba(255,209,102,.14); }
+    .dot.bad{  background: var(--bad);  box-shadow: 0 0 0 3px rgba(255,77,109,.14); }
+
+    .step{
+      color: var(--text);
+      font-size:12px;
+      overflow:hidden;
+      text-overflow:ellipsis;
+      white-space:nowrap;
+      max-width: 46vw;
+    }
+
+    main{
+      width: min(1200px, 100%);
+      margin:0 auto;
+      padding: 12px max(12px, env(safe-area-inset-left)) 90px max(12px, env(safe-area-inset-right));
+      display:grid;
+      grid-template-columns: 1fr;
+      gap:12px;
+    }
+
+    @media (min-width: 980px){
+      main{ grid-template-columns: 1.15fr .85fr; align-items:start; }
+      .col-left{ grid-column: 1 / 2; }
+      .col-right{ grid-column: 2 / 3; }
+      .step{ max-width: 420px; }
+    }
+
+    .panel{
+      background: linear-gradient(180deg, rgba(16,25,35,.85), rgba(15,20,26,.85));
+      border:1px solid rgba(28,42,58,.9);
+      border-radius: var(--r);
+      box-shadow: var(--shadow);
+      overflow:hidden;
+    }
+
+    .panel .hd{
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      gap:12px;
+      padding: 12px 14px;
+      border-bottom:1px solid rgba(28,42,58,.7);
+      background: rgba(15,20,26,.55);
+    }
+
+    .panel .hd .h{
+      display:flex;flex-direction:column;gap:2px;
+      min-width:0;
+    }
+
+    .panel .hd .h .t{
+      font-weight:700;
+      font-size:13px;
+      letter-spacing:.2px;
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    }
+
+    .panel .hd .h .d{
+      font-size:12px;
+      color:var(--muted);
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    }
+
+    .panel .bd{ padding: 14px; }
+
+    .grid{
+      display:grid;
+      grid-template-columns: 1fr;
+      gap:10px;
+    }
+    @media (min-width: 640px){
+      .grid.two{ grid-template-columns: 1fr 1fr; }
+      .grid.three{ grid-template-columns: 1fr 1fr 1fr; }
+    }
+
+    label{
+      display:flex;
+      flex-direction:column;
+      gap:6px;
+      font-size:12px;
+      color: var(--muted);
+    }
+
+    input[type="text"], input[type="password"], textarea, select{
+      width:100%;
+      border-radius: 12px;
+      border:1px solid rgba(28,42,58,.9);
+      background: rgba(11,13,16,.55);
+      color: var(--text);
+      padding: 10px 12px;
+      outline:none;
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    textarea{
+      min-height: 260px;
+      resize: vertical;
+    }
+
+    input:focus, textarea:focus, select:focus, button:focus{
+      box-shadow: var(--focus);
+      border-color: rgba(43,246,214,.55);
+    }
+
+    .row{
+      display:flex;
+      flex-wrap:wrap;
+      gap:10px;
+      align-items:center;
+    }
+
+    .btn{
+      appearance:none;
+      border:1px solid rgba(28,42,58,.95);
+      background: rgba(11,13,16,.35);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 10px 12px;
+      font-weight:700;
+      font-size: 13px;
+      line-height: 1;
+      cursor:pointer;
+      touch-action: manipulation;
+      user-select:none;
+      display:inline-flex;
+      align-items:center;
+      justify-content:center;
+      gap:8px;
+    }
+
+    .btn.primary{
+      background: linear-gradient(180deg, rgba(43,246,214,.22), rgba(43,246,214,.10));
+      border-color: rgba(43,246,214,.55);
+      color: var(--text);
+    }
+
+    .btn.danger{
+      background: linear-gradient(180deg, rgba(255,77,109,.18), rgba(255,77,109,.08));
+      border-color: rgba(255,77,109,.55);
+    }
+
+    .btn.ghost{
+      background: transparent;
+    }
+
+    .btn:disabled{
+      opacity:.55;
+      cursor:not-allowed;
+    }
+
+    .hint{
+      font-size:12px;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+
+    .warnbox, .infobox, .okbox, .errbox{
+      border-radius: 12px;
+      padding: 10px 12px;
+      border:1px solid rgba(28,42,58,.8);
+      background: rgba(11,13,16,.35);
+      font-size:12px;
+      line-height:1.35;
+      color: var(--text);
+    }
+    .okbox{ border-color: rgba(51,255,153,.45); }
+    .warnbox{ border-color: rgba(255,209,102,.45); }
+    .errbox{ border-color: rgba(255,77,109,.45); }
+    .infobox{ border-color: rgba(64,140,255,.45); }
+
+    .dropzone{
+      border:1.5px dashed rgba(43,246,214,.55);
+      border-radius: 14px;
+      padding: 14px;
+      background: rgba(11,13,16,.28);
+      display:flex;
+      flex-direction:column;
+      gap:10px;
+      align-items:center;
+      justify-content:center;
+      text-align:center;
+      min-height: 100px;
+    }
+    .dropzone.dragover{
+      border-color: rgba(43,246,214,.9);
+      box-shadow: 0 0 0 3px rgba(43,246,214,.18);
+    }
+
+    .kv{
+      display:grid;
+      grid-template-columns: 1fr;
+      gap:8px;
+    }
+
+    .toggle{
+      display:flex;
+      gap:10px;
+      align-items:flex-start;
+      padding: 10px 12px;
+      border:1px solid rgba(28,42,58,.85);
+      background: rgba(11,13,16,.30);
+      border-radius: 12px;
+    }
+    .toggle input{ margin-top:2px; }
+    .toggle .meta{
+      display:flex;flex-direction:column;gap:3px;
+      min-width:0;
+    }
+    .toggle .meta .t{ font-size:12px; font-weight:800; color: var(--text); }
+    .toggle .meta .d{ font-size:12px; color: var(--muted); line-height:1.35; }
+
+    .files{
+      display:flex;
+      flex-direction:column;
+      gap:10px;
+    }
+
+    .file-item{
+      border:1px solid rgba(28,42,58,.85);
+      border-radius: 14px;
+      background: rgba(11,13,16,.30);
+      padding: 10px;
+      display:flex;
+      flex-direction:column;
+      gap:10px;
+    }
+
+    .file-head{
+      display:flex;
+      gap:10px;
+      align-items:center;
+      justify-content:space-between;
+      flex-wrap:wrap;
+    }
+
+    .file-name{
+      font-weight:800;
+      font-size:12px;
+      color: var(--text);
+      overflow:hidden;
+      text-overflow:ellipsis;
+      white-space:nowrap;
+      max-width: 70vw;
+    }
+
+    .file-badge{
+      font-size:11px;
+      color: var(--muted);
+      border:1px solid rgba(28,42,58,.85);
+      border-radius: 999px;
+      padding: 5px 8px;
+      background: rgba(16,25,35,.55);
+    }
+
+    .preview{
+      width:100%;
+      border:1px solid rgba(28,42,58,.9);
+      border-radius: 14px;
+      overflow:hidden;
+      background: rgba(11,13,16,.28);
+    }
+
+    iframe{
+      width:100%;
+      height: 360px;
+      border:0;
+      display:block;
+      background: rgba(11,13,16,.65);
+    }
+
+    .logwrap{
+      display:flex;
+      flex-direction:column;
+      gap:10px;
+    }
+
+    .loglist{
+      display:flex;
+      flex-direction:column;
+      gap:8px;
+      max-height: 420px;
+      overflow:auto;
+      padding-right:4px;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    details.logitem{
+      border:1px solid rgba(28,42,58,.85);
+      border-radius: 14px;
+      background: rgba(11,13,16,.30);
+      overflow:hidden;
+    }
+
+    details.logitem summary{
+      list-style:none;
+      cursor:pointer;
+      display:flex;
+      gap:10px;
+      align-items:center;
+      justify-content:space-between;
+      padding: 10px 12px;
+      user-select:none;
+    }
+    details.logitem summary::-webkit-details-marker{ display:none; }
+
+    .sumleft{
+      display:flex;
+      gap:10px;
+      align-items:center;
+      min-width:0;
+    }
+
+    .badge{
+      width:10px;height:10px;border-radius:50%;
+      flex:0 0 auto;
+    }
+    .badge.good{ background: var(--good); }
+    .badge.warn{ background: var(--warn); }
+    .badge.bad{ background: var(--bad); }
+    .badge.info{ background: #61a8ff; }
+
+    .sumtext{
+      display:flex;flex-direction:column;gap:2px;
+      min-width:0;
+    }
+
+    .sumtext .line1{
+      font-weight:800;
+      font-size:12px;
+      white-space:nowrap;
+      overflow:hidden;
+      text-overflow:ellipsis;
+      max-width: 70vw;
+    }
+
+    .sumtext .line2{
+      color: var(--muted);
+      font-size:12px;
+      white-space:nowrap;
+      overflow:hidden;
+      text-overflow:ellipsis;
+      max-width: 70vw;
+    }
+
+    .sumtime{
+      color: var(--muted);
+      font-size:11px;
+      flex:0 0 auto;
+      white-space:nowrap;
+    }
+
+    .logbody{
+      padding: 10px 12px;
+      border-top:1px solid rgba(28,42,58,.65);
+      font-size:12px;
+      color: var(--text);
+      line-height:1.35;
+      white-space:pre-wrap;
+      word-break:break-word;
+      font-family: var(--mono);
+    }
+
+    /* Modal */
+    .modal{
+      position:fixed;
+      inset:0;
+      z-index:9999;
+      display:none;
+      align-items:center;
+      justify-content:center;
+      padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+      background: rgba(0,0,0,.55);
+      backdrop-filter: blur(8px);
+    }
+
+    .modal.open{ display:flex; }
+
+    .card{
+      width: min(720px, 100%);
+      border-radius: 18px;
+      border:1px solid rgba(28,42,58,.95);
+      background: linear-gradient(180deg, rgba(16,25,35,.95), rgba(15,20,26,.95));
+      box-shadow: var(--shadow);
+      overflow:hidden;
+    }
+
+    .card .chd{
+      padding: 14px 16px;
+      border-bottom:1px solid rgba(28,42,58,.75);
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      gap:12px;
+    }
+
+    .card .chd .ct{
+      display:flex;flex-direction:column;gap:3px;
+      min-width:0;
+    }
+
+    .card .chd .ct .t{
+      font-weight:900;
+      font-size:14px;
+      letter-spacing:.2px;
+      white-space:nowrap;
+      overflow:hidden;
+      text-overflow:ellipsis;
+    }
+
+    .card .chd .ct .d{
+      font-size:12px;
+      color: var(--muted);
+      line-height:1.3;
+    }
+
+    .card .cbd{
+      padding: 14px 16px;
+      display:flex;
+      flex-direction:column;
+      gap:10px;
+    }
+
+    .card .cft{
+      padding: 14px 16px;
+      border-top:1px solid rgba(28,42,58,.75);
+      display:flex;
+      flex-wrap:wrap;
+      gap:10px;
+      justify-content:flex-end;
+    }
+
+    .sr-only{
+      position:absolute !important;
+      width:1px;height:1px;
+      padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);
+      white-space:nowrap;border:0;
+    }
+
+    .footerbar{
+      position:fixed;
+      left:0;right:0;bottom:0;
+      z-index:60;
+      padding: 10px max(12px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-right));
+      background: linear-gradient(to top, rgba(11,13,16,.92), rgba(11,13,16,.65));
+      border-top:1px solid rgba(28,42,58,.7);
+      display:flex;
+      gap:10px;
+      align-items:center;
+      justify-content:space-between;
+    }
+
+    .footerbar .mini{
+      font-size:11px;
+      color: var(--muted);
+      white-space:nowrap;
+      overflow:hidden;
+      text-overflow:ellipsis;
+      max-width: 55vw;
+    }
+
+    .kbd{
+      font-family: var(--mono);
+      font-size:11px;
+      color: var(--muted);
+      border:1px solid rgba(28,42,58,.85);
+      border-radius: 8px;
+      padding: 3px 6px;
+      background: rgba(16,25,35,.55);
+    }
+  </style>
+</head>
+
+<body>
+  <div class="app" id="appRoot">
+    <header>
+      <div class="topbar">
+        <div class="brand" aria-label="App identity">
+          <div class="title">OmniPaste vNext — GitHub HTML Deployer</div>
+          <div class="sub mono" id="buildLine">Build: vNext · Baxter, MN · Offline-first UI</div>
+        </div>
+        <div class="row">
+          <button class="btn ghost" id="btnDiagnostics" type="button" aria-haspopup="dialog" aria-controls="diagModal">Diagnostics</button>
+          <button class="btn ghost" id="btnScopes" type="button" aria-haspopup="dialog" aria-controls="scopesModal">Token Scopes</button>
+          <button class="btn ghost" id="btnConsent" type="button" aria-haspopup="dialog" aria-controls="legalModal">Legal</button>
+        </div>
+      </div>
+
+      <div class="statusbar" aria-live="polite">
+        <div class="pill" title="Overall status">
+          <span class="dot" id="statusDot"></span>
+          <span class="mono" id="statusText">READY</span>
+        </div>
+        <div class="pill" title="Current step">
+          <span class="mono">STEP</span>
+          <span class="step mono" id="statusStep">Idle</span>
+        </div>
+        <div class="pill" title="Token state">
+          <span class="mono" id="tokenStatePill">TOKEN: none</span>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- LEFT COLUMN -->
+      <section class="col-left">
+        <div class="panel">
+          <div class="hd">
+            <div class="h">
+              <div class="t">HTML Input</div>
+              <div class="d mono">Paste / drop / pick HTML · LEGAL-DNA injection is idempotent</div>
+            </div>
+            <div class="row">
+              <button class="btn" id="btnValidate" type="button">Validate</button>
+              <button class="btn primary" id="btnInjectPreview" type="button">Preview</button>
+            </div>
+          </div>
+          <div class="bd">
+            <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="Dropzone. Tap to pick an HTML file.">
+              <div class="mono" style="font-weight:800;">Drop HTML here</div>
+              <div class="hint">Drag & drop (desktop) · Tap “Pick file” (mobile)</div>
+              <div class="row">
+                <input class="sr-only" id="filePickHtml" type="file" accept=".html,text/html" />
+                <button class="btn" id="btnPickHtml" type="button">Pick file</button>
+                <button class="btn" id="btnExportHtml" type="button">Export injected</button>
+              </div>
+              <div class="hint mono" id="loadedFileHint">No file loaded</div>
+            </div>
+
+            <div style="height:10px"></div>
+
+            <label for="htmlInput">
+              HTML (index.html)
+              <textarea id="htmlInput" spellcheck="false" autocapitalize="none" autocomplete="off" autocorrect="off"
+                placeholder="Paste full HTML including <!DOCTYPE html>…"></textarea>
+            </label>
+
+            <div style="height:10px"></div>
+
+            <div class="grid two">
+              <div class="toggle">
+                <input id="tglInject" type="checkbox" checked aria-label="Toggle LEGAL-DNA injection">
+                <div class="meta">
+                  <div class="t">Inject LEGAL-DNA</div>
+                  <div class="d">If any LEGAL-DNA already exists, no duplicate is inserted.</div>
+                </div>
+              </div>
+              <div class="toggle">
+                <input id="tglPreviewScripts" type="checkbox" aria-label="Toggle preview scripts (unsafe)">
+                <div class="meta">
+                  <div class="t">Allow scripts in preview (unsafe)</div>
+                  <div class="d">Still sandboxed (no same-origin). Enables JS inside preview iframe.</div>
+                </div>
+              </div>
+            </div>
+
+            <div style="height:10px"></div>
+
+            <div class="preview" aria-label="Preview panel">
+              <div class="hd" style="border-bottom:1px solid rgba(28,42,58,.7); background: rgba(15,20,26,.35);">
+                <div class="h">
+                  <div class="t">Preview</div>
+                  <div class="d mono" id="previewHint">Sandboxed by default · No scripts</div>
+                </div>
+                <div class="row">
+                  <button class="btn" id="btnOpenPreviewTab" type="button">Open</button>
+                  <button class="btn" id="btnRefreshPreview" type="button">Refresh</button>
+                  <button class="btn danger" id="btnClearPreview" type="button">Clear</button>
+                </div>
+              </div>
+              <iframe
+                id="previewFrame"
+                title="HTML Preview (sandboxed)"
+                sandbox=""
+                referrerpolicy="no-referrer"
+                allow="geolocation 'none'; microphone 'none'; camera 'none'; payment 'none'; fullscreen 'none'">
+              </iframe>
+            </div>
+
+            <div style="height:10px"></div>
+            <div id="validateBox" class="infobox" style="display:none;"></div>
+          </div>
+        </div>
+
+        <div class="panel" style="margin-top:12px;">
+          <div class="hd">
+            <div class="h">
+              <div class="t">Commit Files</div>
+              <div class="d mono">index.html + optional extras (manifest/favicon/any file)</div>
+            </div>
+            <div class="row">
+              <button class="btn" id="btnAddTextFile" type="button">Add text file</button>
+              <button class="btn" id="btnAddBinaryFile" type="button">Add file (binary)</button>
+            </div>
+          </div>
+          <div class="bd">
+            <div class="files" id="filesList" aria-label="Files list"></div>
+
+            <input class="sr-only" id="filePickBinary" type="file" />
+            <div style="height:10px"></div>
+            <div class="hint">
+              Notes:
+              <ul>
+                <li>Files are committed sequentially using GitHub Contents API.</li>
+                <li>Updating an existing file requires its SHA; this app fetches SHA before PUT.</li>
+                <li>Large files may fail via Contents API limits; warnings appear on Validate.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN -->
+      <aside class="col-right">
+        <div class="panel">
+          <div class="hd">
+            <div class="h">
+              <div class="t">GitHub Auth</div>
+              <div class="d mono">No visible token autofill unless enabled</div>
+            </div>
+            <div class="row">
+              <button class="btn" id="btnUnlockToken" type="button">Unlock</button>
+              <button class="btn danger" id="btnLockToken" type="button">Lock</button>
+            </div>
+          </div>
+          <div class="bd">
+            <label for="tokenInput">
+              GitHub Token (input is optional if token is already unlocked)
+              <input id="tokenInput" type="password" placeholder="Paste token (not auto-filled)" autocomplete="off" />
+            </label>
+
+            <div style="height:10px"></div>
+
+            <div class="grid">
+              <div class="toggle">
+                <input id="tglRememberToken" type="checkbox" aria-label="Remember token encrypted in localStorage">
+                <div class="meta">
+                  <div class="t">Remember token (encrypted)</div>
+                  <div class="d">AES-GCM + PBKDF2 passphrase. No plaintext token stored.</div>
+                </div>
+              </div>
+
+              <div class="toggle">
+                <input id="tglSessionOnly" type="checkbox" aria-label="Store token in sessionStorage only">
+                <div class="meta">
+                  <div class="t">Use session only</div>
+                  <div class="d">Keeps token across reloads in this tab/session only (not visible in input).</div>
+                </div>
+              </div>
+
+              <div class="toggle">
+                <input id="tglShowToken" type="checkbox" aria-label="Show token characters">
+                <div class="meta">
+                  <div class="t">Show token</div>
+                  <div class="d">Reveals token in the input. Off by default.</div>
+                </div>
+              </div>
+
+              <div class="toggle">
+                <input id="tglAutofillToken" type="checkbox" aria-label="Autofill token into input when unlocked">
+                <div class="meta">
+                  <div class="t">Autofill token into input (opt-in)</div>
+                  <div class="d">If enabled, unlocked token is written into the visible input field.</div>
+                </div>
+              </div>
+
+              <div class="toggle">
+                <input id="tglAutoCopy" type="checkbox" aria-label="Auto-copy output URLs">
+                <div class="meta">
+                  <div class="t">Auto-copy output URLs (opt-in)</div>
+                  <div class="d">If enabled, URLs may be copied automatically after successful operations.</div>
+                </div>
+              </div>
+            </div>
+
+            <div style="height:10px"></div>
+
+            <div class="row">
+              <button class="btn primary" id="btnSaveToken" type="button">Save Token</button>
+              <button class="btn danger" id="btnClearToken" type="button">Clear Token</button>
+            </div>
+
+            <div style="height:10px"></div>
+            <div id="tokenHelpBox" class="infobox">
+              Token state is shown in the header. This app never logs token contents and avoids clipboard writes unless you press Copy (or explicitly opt in).
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" style="margin-top:12px;">
+          <div class="hd">
+            <div class="h">
+              <div class="t">Repo Deploy</div>
+              <div class="d mono">Create or update repo · Commit files · Enable Pages</div>
+            </div>
+            <div class="row">
+              <button class="btn" id="btnCancel" type="button" disabled>Cancel</button>
+              <button class="btn primary" id="btnPush" type="button">Push</button>
+            </div>
+          </div>
+          <div class="bd">
+            <div class="grid two">
+              <label for="repoInput">Repo name
+                <input id="repoInput" type="text" placeholder="e.g., my-tool" autocomplete="off" autocapitalize="none" />
+              </label>
+              <label for="userInput">GitHub username (owner)
+                <input id="userInput" type="text" placeholder="owner (auto-verified on push)" autocomplete="off" autocapitalize="none" />
+              </label>
+            </div>
+
+            <div style="height:10px"></div>
+
+            <div class="grid two">
+              <label for="branchInput">Branch (optional)
+                <input id="branchInput" type="text" placeholder="leave blank to use repo default" autocomplete="off" autocapitalize="none" />
+              </label>
+              <label for="pagesPath">Pages path
+                <select id="pagesPath" aria-label="Pages path selection">
+                  <option value="/">/ (root)</option>
+                  <option value="/docs">/docs</option>
+                </select>
+              </label>
+            </div>
+
+            <div style="height:10px"></div>
+
+            <div class="toggle">
+              <input id="isPrivate" type="checkbox" aria-label="Private repo">
+              <div class="meta">
+                <div class="t">Private repo</div>
+                <div class="d">If your account plan disallows Pages on private repos, Pages may fail (repo push will still work).</div>
+              </div>
+            </div>
+
+            <div style="height:10px"></div>
+
+            <div id="pushResultBox" class="okbox" style="display:none;"></div>
+          </div>
+        </div>
+
+        <div class="panel" style="margin-top:12px;">
+          <div class="hd">
+            <div class="h">
+              <div class="t">Gist</div>
+              <div class="d mono">Create Gist from injected HTML</div>
+            </div>
+            <div class="row">
+              <button class="btn primary" id="btnGist" type="button">Create</button>
+            </div>
+          </div>
+          <div class="bd">
+            <div class="grid">
+              <label for="gistDesc">Description
+                <input id="gistDesc" type="text" placeholder="OmniPaste HTML Gist (Legal DNA)" />
+              </label>
+              <label for="gistFileName">Filename
+                <input id="gistFileName" type="text" placeholder="index.html" autocapitalize="none" />
+              </label>
+              <div class="toggle">
+                <input id="gistPublic" type="checkbox" checked aria-label="Public gist">
+                <div class="meta">
+                  <div class="t">Public Gist</div>
+                  <div class="d">If off, creates a secret (private) Gist.</div>
+                </div>
+              </div>
+            </div>
+
+            <div style="height:10px"></div>
+            <div id="gistResultBox" class="okbox" style="display:none;"></div>
+          </div>
+        </div>
+
+        <div class="panel" style="margin-top:12px;">
+          <div class="hd">
+            <div class="h">
+              <div class="t">Logs</div>
+              <div class="d mono">Structured steps · Copy/Clear</div>
+            </div>
+            <div class="row">
+              <button class="btn" id="btnCopyLog" type="button">Copy</button>
+              <button class="btn danger" id="btnClearLog" type="button">Clear</button>
+            </div>
+          </div>
+          <div class="bd">
+            <div class="logwrap">
+              <div class="loglist" id="logList" aria-label="Log entries"></div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <div class="footerbar">
+      <div class="mini mono" id="footerMini">Ready · No network until you push/create gist · API allowlist: api.github.com</div>
+      <div class="row">
+        <span class="kbd" title="Keyboard shortcut">ESC</span>
+        <span class="hint">closes modals</span>
+      </div>
+    </div>
+
+    <!-- LEGAL CONSENT MODAL -->
+    <div class="modal" id="legalModal" role="dialog" aria-modal="true" aria-labelledby="legalTitle" aria-describedby="legalDesc">
+      <div class="card">
+        <div class="chd">
+          <div class="ct">
+            <div class="t" id="legalTitle">Terms of Service & Privacy Policy</div>
+            <div class="d" id="legalDesc">You must agree before using GitHub network actions (Push / Gist).</div>
+          </div>
+          <button class="btn ghost" id="btnCloseLegal" type="button" aria-label="Close legal modal">Close</button>
+        </div>
+        <div class="cbd">
+          <div class="infobox">
+            You must agree to the
+            <a href="https://shroomtop420.com/tos" target="_blank" rel="noopener noreferrer">Terms of Service</a>
+            and
+            <a href="https://shroomtop420.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a><br>
+            governed by the laws of Baxter, MN and the United States.<br>
+            If located in EU/CA/BR, additional rights apply.
+          </div>
+
+          <div class="toggle">
+            <input id="tglRememberConsent" type="checkbox" checked aria-label="Remember consent">
+            <div class="meta">
+              <div class="t">Remember consent on this device</div>
+              <div class="d">Stored locally only. No analytics and no server calls.</div>
+            </div>
+          </div>
+
+          <div class="warnbox">
+            Security note: This app restricts network calls to GitHub API only. Preview is sandboxed by default. Token is never logged.
+          </div>
+        </div>
+        <div class="cft">
+          <button class="btn danger" id="btnDeclineConsent" type="button">Decline</button>
+          <button class="btn primary" id="btnAgreeConsent" type="button">I Agree</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TOKEN UNLOCK / PASSPHRASE MODAL -->
+    <div class="modal" id="tokenModal" role="dialog" aria-modal="true" aria-labelledby="tokenModalTitle" aria-describedby="tokenModalDesc">
+      <div class="card">
+        <div class="chd">
+          <div class="ct">
+            <div class="t" id="tokenModalTitle">Token Vault</div>
+            <div class="d" id="tokenModalDesc">Encrypt/decrypt token using your passphrase (never stored).</div>
+          </div>
+          <button class="btn ghost" id="btnCloseTokenModal" type="button" aria-label="Close token modal">Close</button>
+        </div>
+        <div class="cbd">
+          <div id="tokenModalMsg" class="infobox">Enter passphrase to continue.</div>
+          <label for="passphraseInput">Passphrase
+            <input id="passphraseInput" type="password" autocomplete="off" placeholder="Enter passphrase" />
+          </label>
+          <label for="passphraseConfirm" id="passphraseConfirmLabel" style="display:none;">Confirm passphrase
+            <input id="passphraseConfirm" type="password" autocomplete="off" placeholder="Re-enter passphrase" />
+          </label>
+          <div class="hint">
+            If you forget the passphrase, the stored encrypted token cannot be recovered. Use “Session only” if you do not want a passphrase vault.
+          </div>
+        </div>
+        <div class="cft">
+          <button class="btn" id="btnTokenModalActionSecondary" type="button" style="display:none;">Secondary</button>
+          <button class="btn primary" id="btnTokenModalActionPrimary" type="button">Continue</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TOKEN SCOPES MODAL -->
+    <div class="modal" id="scopesModal" role="dialog" aria-modal="true" aria-labelledby="scopesTitle" aria-describedby="scopesDesc">
+      <div class="card">
+        <div class="chd">
+          <div class="ct">
+            <div class="t" id="scopesTitle">Token Scope Checklist</div>
+            <div class="d" id="scopesDesc">Guidance only. Exact requirements depend on token type and account policy.</div>
+          </div>
+          <button class="btn ghost" id="btnCloseScopes" type="button" aria-label="Close scopes modal">Close</button>
+        </div>
+        <div class="cbd">
+          <div class="infobox">
+            <div style="font-weight:900; margin-bottom:6px;">Classic PAT (common)</div>
+            <ul>
+              <li><span class="mono">repo</span> (repo create + contents write + pages enable)</li>
+              <li><span class="mono">gist</span> (create gist)</li>
+            </ul>
+            <div style="font-weight:900; margin:10px 0 6px;">Fine-grained PAT (conceptual mapping)</div>
+            <ul>
+              <li>Repository permissions: Contents (Read/Write), Metadata (Read)</li>
+              <li>Pages permission where available (Read/Write) or equivalent repo administration allowance</li>
+              <li>Gists permission (if supported separately)</li>
+            </ul>
+          </div>
+          <div class="warnbox">
+            Best practice: create a dedicated token for OmniPaste, least privilege, rotate periodically. Never paste tokens into untrusted pages.
+          </div>
+        </div>
+        <div class="cft">
+          <button class="btn primary" id="btnCloseScopes2" type="button">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- DIAGNOSTICS MODAL -->
+    <div class="modal" id="diagModal" role="dialog" aria-modal="true" aria-labelledby="diagTitle" aria-describedby="diagDesc">
+      <div class="card">
+        <div class="chd">
+          <div class="ct">
+            <div class="t" id="diagTitle">Diagnostics</div>
+            <div class="d" id="diagDesc">Local-only environment + recent error/request summary</div>
+          </div>
+          <button class="btn ghost" id="btnCloseDiag" type="button" aria-label="Close diagnostics modal">Close</button>
+        </div>
+        <div class="cbd">
+          <div class="infobox mono" id="diagText">Loading…</div>
+        </div>
+        <div class="cft">
+          <button class="btn" id="btnCopyDiag" type="button">Copy JSON</button>
+          <button class="btn primary" id="btnRefreshDiag" type="button">Refresh</button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script nonce="czQyT21uaVBhc3RlVk5leHQ=">
+    (() => {
+      'use strict';
+
+      /* =========================
+         Constants / Version
+      ========================== */
+      const APP_VERSION = 'vNext';
+      const BUILD_STAMP = '2025-12-19T00:00:00Z';
+      const API_BASE = 'https://api.github.com';
+
+      // LEGAL DNA (deterministic: no Date.now inside)
+      const LEGAL_DNA = Object.freeze({
+        jurisdiction: 'US/MN/Baxter',
+        export_tag: 'EAR99',
+        spdx: 'MIT',
+        build_stamp: BUILD_STAMP,
+        def_pub: 'OIN',
+        consent_req: true,
+        city: 'Baxter'
+      });
+
+      const CONSENT_KEY = 'omnipaste_legal_consent_v2';
+      const TOKEN_VAULT_KEY = 'omnipaste_token_vault_v1';
+      const SESSION_TOKEN_KEY = 'omnipaste_token_session_v1';
+      const PREFS_KEY = 'omnipaste_prefs_v1';
+
+      const MAX_RING = 30;
+
+      /* =========================
+         DOM
+      ========================== */
+      const $ = (id) => document.getElementById(id);
+
+      const el = {
+        buildLine: $('buildLine'),
+        statusDot: $('statusDot'),
+        statusText: $('statusText'),
+        statusStep: $('statusStep'),
+        tokenStatePill: $('tokenStatePill'),
+        footerMini: $('footerMini'),
+
+        dropzone: $('dropzone'),
+        filePickHtml: $('filePickHtml'),
+        btnPickHtml: $('btnPickHtml'),
+        loadedFileHint: $('loadedFileHint'),
+        htmlInput: $('htmlInput'),
+
+        btnValidate: $('btnValidate'),
+        validateBox: $('validateBox'),
+        tglInject: $('tglInject'),
+        tglPreviewScripts: $('tglPreviewScripts'),
+        previewHint: $('previewHint'),
+        previewFrame: $('previewFrame'),
+        btnInjectPreview: $('btnInjectPreview'),
+        btnOpenPreviewTab: $('btnOpenPreviewTab'),
+        btnRefreshPreview: $('btnRefreshPreview'),
+        btnClearPreview: $('btnClearPreview'),
+        btnExportHtml: $('btnExportHtml'),
+
+        filesList: $('filesList'),
+        btnAddTextFile: $('btnAddTextFile'),
+        btnAddBinaryFile: $('btnAddBinaryFile'),
+        filePickBinary: $('filePickBinary'),
+
+        tokenInput: $('tokenInput'),
+        tglRememberToken: $('tglRememberToken'),
+        tglSessionOnly: $('tglSessionOnly'),
+        tglShowToken: $('tglShowToken'),
+        tglAutofillToken: $('tglAutofillToken'),
+        tglAutoCopy: $('tglAutoCopy'),
+        btnSaveToken: $('btnSaveToken'),
+        btnClearToken: $('btnClearToken'),
+        btnUnlockToken: $('btnUnlockToken'),
+        btnLockToken: $('btnLockToken'),
+
+        repoInput: $('repoInput'),
+        userInput: $('userInput'),
+        branchInput: $('branchInput'),
+        pagesPath: $('pagesPath'),
+        isPrivate: $('isPrivate'),
+        btnPush: $('btnPush'),
+        btnCancel: $('btnCancel'),
+        pushResultBox: $('pushResultBox'),
+
+        gistDesc: $('gistDesc'),
+        gistFileName: $('gistFileName'),
+        gistPublic: $('gistPublic'),
+        btnGist: $('btnGist'),
+        gistResultBox: $('gistResultBox'),
+
+        logList: $('logList'),
+        btnCopyLog: $('btnCopyLog'),
+        btnClearLog: $('btnClearLog'),
+
+        btnDiagnostics: $('btnDiagnostics'),
+        btnScopes: $('btnScopes'),
+        btnConsent: $('btnConsent'),
+
+        legalModal: $('legalModal'),
+        btnCloseLegal: $('btnCloseLegal'),
+        btnAgreeConsent: $('btnAgreeConsent'),
+        btnDeclineConsent: $('btnDeclineConsent'),
+        tglRememberConsent: $('tglRememberConsent'),
+
+        tokenModal: $('tokenModal'),
+        btnCloseTokenModal: $('btnCloseTokenModal'),
+        tokenModalMsg: $('tokenModalMsg'),
+        passphraseInput: $('passphraseInput'),
+        passphraseConfirmLabel: $('passphraseConfirmLabel'),
+        passphraseConfirm: $('passphraseConfirm'),
+        btnTokenModalActionPrimary: $('btnTokenModalActionPrimary'),
+        btnTokenModalActionSecondary: $('btnTokenModalActionSecondary'),
+
+        scopesModal: $('scopesModal'),
+        btnCloseScopes: $('btnCloseScopes'),
+        btnCloseScopes2: $('btnCloseScopes2'),
+
+        diagModal: $('diagModal'),
+        diagText: $('diagText'),
+        btnCloseDiag: $('btnCloseDiag'),
+        btnCopyDiag: $('btnCopyDiag'),
+        btnRefreshDiag: $('btnRefreshDiag')
+      };
+
+      /* =========================
+         State
+      ========================== */
+      const state = {
+        consentOk: false,
+
+        prefs: {
+          rememberToken: false,
+          sessionOnly: false,
+          showToken: false,
+          autofillToken: false,
+          autoCopy: false,
+          previewScripts: false,
+          injectLegal: true
+        },
+
+        // token only in memory unless user chooses session/encrypted storage
+        token: null,
+        tokenSource: 'none', // none | memory | session | vault
+
+        // preview blob url
+        previewUrl: null,
+
+        // file list: index.html fixed + optional extras
+        files: [],
+
+        // operations
+        working: false,
+        currentStep: 'Idle',
+        aborter: null,
+
+        // diagnostics
+        errRing: [],
+        lastReq: null
+      };
+
+      /* =========================
+         Utilities
+      ========================== */
+      const nowISO = () => new Date().toISOString();
+      const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+
+      function safeJsonParse(s) {
+        try { return JSON.parse(s); } catch { return null; }
+      }
+
+      function setStatus(kind, stepText) {
+        // kind: ready|working|error|done|warn
+        const dot = el.statusDot;
+        dot.className = 'dot';
+        if (kind === 'ready') dot.classList.add('good');
+        else if (kind === 'working') dot.classList.add('warn');
+        else if (kind === 'done') dot.classList.add('good');
+        else if (kind === 'error') dot.classList.add('bad');
+        else if (kind === 'warn') dot.classList.add('warn');
+
+        el.statusText.textContent = kind.toUpperCase();
+        el.statusStep.textContent = stepText || 'Idle';
+        state.currentStep = stepText || 'Idle';
+      }
+
+      function pushErr(e, tag) {
+        const item = {
+          t: nowISO(),
+          tag: tag || 'error',
+          name: e && e.name ? String(e.name) : 'Error',
+          msg: e && e.message ? String(e.message) : String(e),
+          stack: e && e.stack ? String(e.stack).slice(0, 1200) : ''
+        };
+        state.errRing.push(item);
+        while (state.errRing.length > MAX_RING) state.errRing.shift();
+      }
+
+      window.addEventListener('error', (ev) => {
+        pushErr(ev.error || ev.message || 'window.error', 'window.error');
+        refreshDiagnosticsText(false);
+      });
+
+      window.addEventListener('unhandledrejection', (ev) => {
+        pushErr(ev.reason || 'unhandledrejection', 'unhandledrejection');
+        refreshDiagnosticsText(false);
+      });
+
+      function stableStringify(obj) {
+        const seen = new WeakSet();
+        const walk = (x) => {
+          if (x && typeof x === 'object') {
+            if (seen.has(x)) return null;
+            seen.add(x);
+            if (Array.isArray(x)) return x.map(walk);
+            const keys = Object.keys(x).sort();
+            const out = {};
+            for (const k of keys) out[k] = walk(x[k]);
+            return out;
+          }
+          return x;
+        };
+        return JSON.stringify(walk(obj));
+      }
+
+      function detectNewline(s) {
+        return s.includes('\r\n') ? '\r\n' : '\n';
+      }
+
+      function hasLegalDNA(html) {
+        return /<!--\s*LEGAL-DNA\s*:/i.test(html);
+      }
+
+      function injectLegalDNA(html) {
+        if (!state.prefs.injectLegal) return html;
+        if (hasLegalDNA(html)) return html;
+
+        const nl = detectNewline(html);
+        const dnaComment = `<!--LEGAL-DNA:${stableStringify(LEGAL_DNA)}-->${nl}`;
+
+        // Insert after <!doctype ...> if present; else at top
+        const m = html.match(/<!doctype[^>]*>/i);
+        if (m && m.index !== undefined) {
+          const i = m.index + m[0].length;
+          // Keep original newline rhythm
+          let insertAt = i;
+          // If doctype is followed immediately by newline(s), insert after first newline block
+          const after = html.slice(i);
+          const nlMatch = after.match(/^\s*\r?\n/);
+          if (nlMatch) insertAt = i + nlMatch[0].length;
+          return html.slice(0, insertAt) + dnaComment + html.slice(insertAt);
+        }
+        return dnaComment + html;
+      }
+
+      function basicValidateHtml(html) {
+        const warnings = [];
+        const nl = detectNewline(html);
+        const sizeBytes = new Blob([html]).size;
+
+        if (!/<!doctype/i.test(html)) warnings.push('Missing <!DOCTYPE …> (recommended for consistent rendering).');
+        if (!/<html[\s>]/i.test(html)) warnings.push('Missing <html> tag.');
+        if (!/<head[\s>]/i.test(html)) warnings.push('Missing <head> tag.');
+        if (!/<body[\s>]/i.test(html)) warnings.push('Missing <body> tag.');
+        if (!/<\/html>/i.test(html)) warnings.push('Missing </html> closing tag.');
+        if (!/charset\s*=\s*["']?utf-8/i.test(html) && !/<meta\s+charset/i.test(html)) warnings.push('No UTF-8 meta charset detected.');
+        if (sizeBytes > 900_000) warnings.push(`Large HTML size (~${Math.round(sizeBytes/1024)} KB). Contents API may fail for very large files.`);
+        if (/<script[\s>]/i.test(html) && !state.prefs.previewScripts) warnings.push('HTML contains <script>. Preview scripts are disabled (safe default).');
+        if (!hasLegalDNA(html) && state.prefs.injectLegal) warnings.push('LEGAL-DNA will be injected on Preview/Push/Gist/Export.');
+        if (hasLegalDNA(html)) warnings.push('LEGAL-DNA detected: injection will be idempotent (no duplicate).');
+
+        return { warnings, sizeBytes, nl };
+      }
+
+      // UTF-8 to base64 (chunked, avoids deprecated unescape/encodeURIComponent)
+      function bytesToB64(bytes) {
+        let bin = '';
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        return btoa(bin);
+      }
+
+      function utf8ToB64(str) {
+        const bytes = new TextEncoder().encode(str);
+        return bytesToB64(bytes);
+      }
+
+      function b64ToBytes(b64) {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return bytes;
+      }
+
+      function ensureFilenameSafe(name) {
+        const s = String(name || '').trim();
+        // disallow path traversal and absolute paths
+        if (!s) return { ok:false, reason:'Empty filename' };
+        if (s.startsWith('/') || s.startsWith('\\')) return { ok:false, reason:'Filename must not start with / or \\' };
+        if (s.includes('..')) return { ok:false, reason:'Filename must not include ..' };
+        if (/[<>:"|?*\u0000-\u001F]/.test(s)) return { ok:false, reason:'Filename contains illegal characters' };
+        if (s.length > 200) return { ok:false, reason:'Filename too long' };
+        return { ok:true, value:s };
+      }
+
+      function validateRepoName(name) {
+        const s = String(name || '').trim();
+        if (!s) return { ok:false, reason:'Repo name is required.' };
+        if (s.length > 100) return { ok:false, reason:'Repo name too long.' };
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s)) return { ok:false, reason:'Repo name contains invalid characters.' };
+        if (s.endsWith('.') || s.endsWith('-') || s.endsWith('_')) return { ok:false, reason:'Repo name should not end with ., -, or _.' };
+        return { ok:true, value:s };
+      }
+
+      function setTokenState(token, source) {
+        state.token = token || null;
+        state.tokenSource = source || 'none';
+
+        const label = state.token ? `TOKEN: ${state.tokenSource}` : 'TOKEN: none';
+        el.tokenStatePill.textContent = label;
+
+        // Never autofill unless explicit opt-in
+        if (state.prefs.autofillToken && state.token) {
+          el.tokenInput.value = state.token;
+        } else {
+          // keep input empty unless user typed it
+          if (state.tokenSource !== 'memory') {
+            el.tokenInput.value = '';
+          }
+        }
+      }
+
+      function getTokenFromInputIfPresent() {
+        const v = String(el.tokenInput.value || '').trim();
+        if (!v) return null;
+        // Do not store automatically; only promote to memory for current operation.
+        return v;
+      }
+
+      function setWorking(on) {
+        state.working = !!on;
+        el.btnPush.disabled = on;
+        el.btnGist.disabled = on;
+        el.btnCancel.disabled = !on;
+        if (!on) {
+          state.aborter = null;
+          setStatus('ready', 'Idle');
+        }
+      }
+
+      function toastFooter(text) {
+        el.footerMini.textContent = text;
+      }
+
+      /* =========================
+         Logging (structured)
+      ========================== */
+      function logItem(kind, title, detail) {
+        const d = document.createElement('details');
+        d.className = 'logitem';
+        d.open = false;
+
+        const sum = document.createElement('summary');
+
+        const left = document.createElement('div');
+        left.className = 'sumleft';
+
+        const badge = document.createElement('div');
+        badge.className = `badge ${kind}`;
+
+        const text = document.createElement('div');
+        text.className = 'sumtext';
+
+        const line1 = document.createElement('div');
+        line1.className = 'line1';
+        line1.textContent = title;
+
+        const line2 = document.createElement('div');
+        line2.className = 'line2';
+        line2.textContent = (detail || '').toString().slice(0, 160);
+
+        text.appendChild(line1);
+        text.appendChild(line2);
+
+        left.appendChild(badge);
+        left.appendChild(text);
+
+        const time = document.createElement('div');
+        time.className = 'sumtime mono';
+        time.textContent = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+
+        sum.appendChild(left);
+        sum.appendChild(time);
+
+        const body = document.createElement('div');
+        body.className = 'logbody';
+        body.textContent = detail ? String(detail) : '';
+
+        d.appendChild(sum);
+        d.appendChild(body);
+
+        el.logList.prepend(d);
+      }
+
+      function logInfo(title, detail){ logItem('info', title, detail); }
+      function logOk(title, detail){ logItem('good', title, detail); }
+      function logWarn(title, detail){ logItem('warn', title, detail); }
+      function logErr(title, detail){ logItem('bad', title, detail); }
+
+      function copyTextWithFallback(text) {
+        const s = String(text || '');
+        // Must be user-initiated to reliably work; caller must be from button click.
+        return navigator.clipboard?.writeText(s).catch(() => {
+          const ta = document.createElement('textarea');
+          ta.value = s;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.top = '-1000px';
+          ta.style.left = '-1000px';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          try { document.execCommand('copy'); } catch {}
+          document.body.removeChild(ta);
+        });
+      }
+
+      /* =========================
+         Modals (focus trap)
+      ========================== */
+      let modalStack = [];
+
+      function focusableWithin(root) {
+        const sel = [
+          'a[href]',
+          'button:not([disabled])',
+          'input:not([disabled])',
+          'select:not([disabled])',
+          'textarea:not([disabled])',
+          '[tabindex]:not([tabindex="-1"])'
+        ].join(',');
+        return Array.from(root.querySelectorAll(sel)).filter(x => x.offsetParent !== null);
+      }
+
+      function openModal(modalEl) {
+        if (!modalEl) return;
+        modalEl.classList.add('open');
+        modalStack.push(modalEl);
+
+        const foc = focusableWithin(modalEl);
+        setTimeout(() => (foc[0] || modalEl).focus?.(), 0);
+
+        document.addEventListener('keydown', onKeydownModal, true);
+      }
+
+      function closeModal(modalEl) {
+        if (!modalEl) return;
+        modalEl.classList.remove('open');
+        modalStack = modalStack.filter(m => m !== modalEl);
+        if (modalStack.length === 0) {
+          document.removeEventListener('keydown', onKeydownModal, true);
+        }
+      }
+
+      function onKeydownModal(e) {
+        if (modalStack.length === 0) return;
+        const top = modalStack[modalStack.length - 1];
+        if (!top.classList.contains('open')) return;
+
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeModal(top);
+          return;
+        }
+
+        if (e.key === 'Tab') {
+          const foc = focusableWithin(top);
+          if (foc.length === 0) return;
+          const first = foc[0];
+          const last = foc[foc.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault(); last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault(); first.focus();
+          }
+        }
+      }
+
+      /* =========================
+         Consent
+      ========================== */
+      function loadConsent() {
+        const v = localStorage.getItem(CONSENT_KEY);
+        state.consentOk = !!v;
+      }
+
+      function requireConsentOrShow() {
+        if (state.consentOk) return true;
+        openModal(el.legalModal);
+        setStatus('warn', 'Consent required');
+        logWarn('Consent required', 'Agree to Terms/Privacy before using Push or Gist.');
+        return false;
+      }
+
+      function setConsent(ok) {
+        state.consentOk = !!ok;
+        if (ok) {
+          if (el.tglRememberConsent.checked) localStorage.setItem(CONSENT_KEY, nowISO());
+          else localStorage.removeItem(CONSENT_KEY);
+          logOk('Consent stored', 'Consent enabled for network actions.');
+        } else {
+          localStorage.removeItem(CONSENT_KEY);
+          logWarn('Consent declined', 'Network actions disabled until you agree.');
+        }
+      }
+
+      /* =========================
+         WebCrypto Token Vault
+      ========================== */
+      function cryptoAvailable() {
+        return !!(window.crypto && crypto.subtle && window.TextEncoder && window.TextDecoder);
+      }
+
+      async function deriveKeyPBKDF2(passphrase, saltBytes, iterations) {
+        const enc = new TextEncoder();
+        const baseKey = await crypto.subtle.importKey(
+          'raw',
+          enc.encode(passphrase),
+          { name: 'PBKDF2' },
+          false,
+          ['deriveKey']
+        );
+        return crypto.subtle.deriveKey(
+          { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' },
+          baseKey,
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt', 'decrypt']
+        );
+      }
+
+      function randBytes(n) {
+        const b = new Uint8Array(n);
+        crypto.getRandomValues(b);
+        return b;
+      }
+
+      async function encryptTokenToVault(token, passphrase) {
+        if (!cryptoAvailable()) throw new Error('WebCrypto not available in this environment.');
+        const salt = randBytes(16);
+        const iv = randBytes(12);
+        const iterations = 150_000;
+
+        const key = await deriveKeyPBKDF2(passphrase, salt, iterations);
+        const pt = new TextEncoder().encode(token);
+        const ctBuf = await crypto.subtle.encrypt({ name:'AES-GCM', iv }, key, pt);
+        const ct = new Uint8Array(ctBuf);
+
+        const payload = {
+          v: 1,
+          alg: 'AES-GCM',
+          kdf: 'PBKDF2-SHA256',
+          iter: iterations,
+          salt: bytesToB64(salt),
+          iv: bytesToB64(iv),
+          ct: bytesToB64(ct)
+        };
+
+        localStorage.setItem(TOKEN_VAULT_KEY, JSON.stringify(payload));
+        return payload;
+      }
+
+      async function decryptTokenFromVault(passphrase) {
+        if (!cryptoAvailable()) throw new Error('WebCrypto not available in this environment.');
+        const raw = localStorage.getItem(TOKEN_VAULT_KEY);
+        if (!raw) throw new Error('No encrypted token stored.');
+        const payload = safeJsonParse(raw);
+        if (!payload || payload.v !== 1) throw new Error('Invalid token vault payload.');
+
+        const salt = b64ToBytes(payload.salt);
+        const iv = b64ToBytes(payload.iv);
+        const ct = b64ToBytes(payload.ct);
+        const iter = clamp(Number(payload.iter || 150000), 50_000, 600_000);
+
+        const key = await deriveKeyPBKDF2(passphrase, salt, iter);
+        const ptBuf = await crypto.subtle.decrypt({ name:'AES-GCM', iv }, key, ct);
+        const token = new TextDecoder().decode(ptBuf);
+        return String(token || '').trim();
+      }
+
+      function vaultExists() {
+        return !!localStorage.getItem(TOKEN_VAULT_KEY);
+      }
+
+      function clearVault() {
+        localStorage.removeItem(TOKEN_VAULT_KEY);
+      }
+
+      function clearSessionToken() {
+        sessionStorage.removeItem(SESSION_TOKEN_KEY);
+      }
+
+      function loadPrefs() {
+        const p = safeJsonParse(localStorage.getItem(PREFS_KEY) || '');
+        if (p && typeof p === 'object') {
+          state.prefs = Object.assign(state.prefs, {
+            rememberToken: !!p.rememberToken,
+            sessionOnly: !!p.sessionOnly,
+            showToken: !!p.showToken,
+            autofillToken: !!p.autofillToken,
+            autoCopy: !!p.autoCopy,
+            previewScripts: !!p.previewScripts,
+            injectLegal: !!p.injectLegal
+          });
+        }
+
+        el.tglRememberToken.checked = state.prefs.rememberToken;
+        el.tglSessionOnly.checked = state.prefs.sessionOnly;
+        el.tglShowToken.checked = state.prefs.showToken;
+        el.tglAutofillToken.checked = state.prefs.autofillToken;
+        el.tglAutoCopy.checked = state.prefs.autoCopy;
+        el.tglPreviewScripts.checked = state.prefs.previewScripts;
+        el.tglInject.checked = state.prefs.injectLegal;
+
+        el.tokenInput.type = state.prefs.showToken ? 'text' : 'password';
+        state.prefs.previewScripts = !!el.tglPreviewScripts.checked;
+        state.prefs.injectLegal = !!el.tglInject.checked;
+      }
+
+      function savePrefs() {
+        localStorage.setItem(PREFS_KEY, JSON.stringify(state.prefs));
+      }
+
+      function enforceTokenModeExclusivity() {
+        // rememberToken and sessionOnly are mutually exclusive
+        if (state.prefs.rememberToken && state.prefs.sessionOnly) {
+          // Prefer the last toggled one. Called after changes.
+          // If both became true, turn off rememberToken by default.
+          state.prefs.rememberToken = false;
+          el.tglRememberToken.checked = false;
+        }
+      }
+
+      function tryLoadSessionTokenToMemory() {
+        const raw = sessionStorage.getItem(SESSION_TOKEN_KEY);
+        if (raw && !state.token) {
+          // never autofill visible input unless opted in
+          setTokenState(raw, 'session');
+          toastFooter('Session token loaded (not shown in input).');
+        }
+      }
+
+      /* =========================
+         Files Model
+      ========================== */
+      function resetFilesModel() {
+        state.files = [];
+        // index.html fixed entry
+        state.files.push({
+          id: cryptoAvailable() ? bytesToB64(randBytes(6)) : String(Math.random()).slice(2),
+          name: 'index.html',
+          kind: 'text',
+          source: 'editor',
+          getContent: () => {
+            let html = String(el.htmlInput.value || '');
+            html = state.prefs.injectLegal ? injectLegalDNA(html) : html;
+            return html;
+          }
+        });
+        renderFiles();
+      }
+
+      function addTextFile(name, initialContent) {
+        const id = cryptoAvailable() ? bytesToB64(randBytes(6)) : String(Math.random()).slice(2);
+        state.files.push({
+          id,
+          name: name || 'manifest.json',
+          kind: 'text',
+          source: 'custom',
+          content: initialContent || '{\n  \n}\n'
+        });
+        renderFiles();
+      }
+
+      function addBinaryFileFromPick(file) {
+        const id = cryptoAvailable() ? bytesToB64(randBytes(6)) : String(Math.random()).slice(2);
+        const name = file && file.name ? file.name : 'file.bin';
+        const reader = new FileReader();
+        reader.onload = () => {
+          const buf = reader.result;
+          const bytes = new Uint8Array(buf);
+          state.files.push({
+            id,
+            name,
+            kind: 'binary',
+            source: 'pick',
+            bytes // Uint8Array
+          });
+          renderFiles();
+          logOk('File added', `Added binary file: ${name} (${bytes.length} bytes)`);
+        };
+        reader.onerror = () => {
+          logErr('File read failed', 'Could not read selected file.');
+        };
+        reader.readAsArrayBuffer(file);
+      }
+
+      function renderFiles() {
+        el.filesList.innerHTML = '';
+
+        for (const f of state.files) {
+          const wrap = document.createElement('div');
+          wrap.className = 'file-item';
+
+          const head = document.createElement('div');
+          head.className = 'file-head';
+
+          const left = document.createElement('div');
+          left.style.display = 'flex';
+          left.style.gap = '10px';
+          left.style.alignItems = 'center';
+          left.style.minWidth = '0';
+
+          const nm = document.createElement('div');
+          nm.className = 'file-name mono';
+          nm.textContent = f.name;
+
+          const badge = document.createElement('div');
+          badge.className = 'file-badge mono';
+          badge.textContent = f.kind === 'binary' ? 'binary' : (f.source === 'editor' ? 'editor' : 'text');
+
+          left.appendChild(nm);
+          left.appendChild(badge);
+
+          const right = document.createElement('div');
+          right.className = 'row';
+
+          if (f.source !== 'editor') {
+            const btnRm = document.createElement('button');
+            btnRm.className = 'btn danger';
+            btnRm.type = 'button';
+            btnRm.textContent = 'Remove';
+            btnRm.addEventListener('click', () => {
+              state.files = state.files.filter(x => x.id !== f.id);
+              renderFiles();
+            });
+            right.appendChild(btnRm);
+          }
+
+          head.appendChild(left);
+          head.appendChild(right);
+
+          wrap.appendChild(head);
+
+          // editable sections
+          if (f.source !== 'editor') {
+            const nameLabel = document.createElement('label');
+            nameLabel.textContent = 'Filename';
+            const nameInput = document.createElement('input');
+            nameInput.type = 'text';
+            nameInput.value = f.name;
+            nameInput.autocapitalize = 'none';
+            nameInput.addEventListener('input', () => {
+              f.name = nameInput.value;
+              nm.textContent = f.name;
+            });
+            nameLabel.appendChild(nameInput);
+            wrap.appendChild(nameLabel);
+
+            if (f.kind === 'text') {
+              const cLabel = document.createElement('label');
+              cLabel.textContent = 'Content';
+              const ta = document.createElement('textarea');
+              ta.value = f.content || '';
+              ta.spellcheck = false;
+              ta.addEventListener('input', () => {
+                f.content = ta.value;
+              });
+              cLabel.appendChild(ta);
+              wrap.appendChild(cLabel);
+            } else {
+              const info = document.createElement('div');
+              info.className = 'hint mono';
+              info.textContent = `Binary bytes: ${(f.bytes && f.bytes.length) ? f.bytes.length : 0}`;
+              wrap.appendChild(info);
+            }
+          } else {
+            const info = document.createElement('div');
+            info.className = 'hint';
+            info.textContent = 'index.html content comes from the editor (and will be injected/exported/pushed as configured).';
+            wrap.appendChild(info);
+          }
+
+          el.filesList.appendChild(wrap);
+        }
+      }
+
+      /* =========================
+         Preview
+      ========================== */
+      function updatePreviewSandbox() {
+        state.prefs.previewScripts = !!el.tglPreviewScripts.checked;
+        savePrefs();
+
+        if (state.prefs.previewScripts) {
+          // allow scripts but NOT same-origin, NOT popups, NOT top nav
+          el.previewFrame.setAttribute('sandbox', 'allow-scripts');
+          el.previewHint.textContent = 'Sandboxed · Scripts enabled (unsafe) · No same-origin';
+          logWarn('Preview scripts enabled', 'Scripts can run inside sandboxed iframe. Keep off unless needed.');
+        } else {
+          el.previewFrame.setAttribute('sandbox', '');
+          el.previewHint.textContent = 'Sandboxed · No scripts';
+        }
+      }
+
+      function clearPreview() {
+        if (state.previewUrl) {
+          try { URL.revokeObjectURL(state.previewUrl); } catch {}
+          state.previewUrl = null;
+        }
+        el.previewFrame.removeAttribute('src');
+        logInfo('Preview cleared', 'Iframe src removed and blob URL revoked.');
+      }
+
+      function buildInjectedHtmlForActions() {
+        let html = String(el.htmlInput.value || '');
+        html = state.prefs.injectLegal ? injectLegalDNA(html) : html;
+        return html;
+      }
+
+      function refreshPreview() {
+        const html = buildInjectedHtmlForActions();
+        const blob = new Blob([html], { type: 'text/html;charset=UTF-8' });
+        const url = URL.createObjectURL(blob);
+
+        if (state.previewUrl) {
+          try { URL.revokeObjectURL(state.previewUrl); } catch {}
+        }
+        state.previewUrl = url;
+        el.previewFrame.src = url;
+        logOk('Preview updated', state.prefs.injectLegal ? 'Preview refreshed (LEGAL-DNA injected if missing).' : 'Preview refreshed.');
+      }
+
+      function openPreviewInTab() {
+        if (!state.previewUrl) refreshPreview();
+        if (!state.previewUrl) return;
+        // user action: open blob in new tab
+        window.open(state.previewUrl, '_blank', 'noopener,noreferrer');
+      }
+
+      /* =========================
+         Export injected HTML
+      ========================== */
+      async function exportInjectedHtml() {
+        const html = buildInjectedHtmlForActions();
+        const blob = new Blob([html], { type: 'text/html;charset=UTF-8' });
+        const url = URL.createObjectURL(blob);
+
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'index.html';
+        a.rel = 'noopener';
+        document.body.appendChild(a);
+        try {
+          a.click();
+          logOk('Export started', 'Attempted download of injected index.html.');
+        } catch (e) {
+          logWarn('Download blocked', 'Falling back to clipboard copy.');
+          try {
+            await copyTextWithFallback(html);
+            logOk('Copied injected HTML', 'Injected HTML copied to clipboard (fallback).');
+          } catch {
+            logErr('Export failed', 'Download and clipboard fallback failed in this environment.');
+          }
+        } finally {
+          document.body.removeChild(a);
+          setTimeout(() => {
+            try { URL.revokeObjectURL(url); } catch {}
+          }, 1500);
+        }
+      }
+
+      /* =========================
+         GitHub Fetch Wrapper
+      ========================== */
+      async function ghFetch(stepName, path, opts = {}) {
+        const token = opts.token || state.token || null;
+        const method = opts.method || 'GET';
+        const body = opts.body;
+        const timeoutMs = clamp(Number(opts.timeoutMs || 20000), 5000, 60000);
+        const allowRetry = opts.retry !== false;
+
+        const headers = Object.assign(
+          { 'Accept': 'application/vnd.github+json' },
+          opts.headers || {}
+        );
+
+        if (token) headers['Authorization'] = `token ${token}`;
+        if (body !== undefined) headers['Content-Type'] = 'application/json';
+
+        const url = API_BASE + path;
+
+        const transient = (status) => [502,503,504].includes(status);
+        const maxAttempts = allowRetry ? 3 : 1;
+
+        let attempt = 0;
+        let lastErr = null;
+
+        while (attempt < maxAttempts) {
+          attempt++;
+          const controller = new AbortController();
+          state.aborter = controller;
+
+          const t0 = performance.now();
+          let timer = null;
+
+          try {
+            timer = setTimeout(() => controller.abort(), timeoutMs);
+
+            setStatus(state.working ? 'working' : 'ready', stepName);
+            toastFooter(`${stepName} · ${method} ${path}`);
+
+            const res = await fetch(url, {
+              method,
+              headers,
+              body: body !== undefined ? JSON.stringify(body) : undefined,
+              signal: controller.signal
+            });
+
+            const dt = Math.round(performance.now() - t0);
+            const reset = res.headers.get('x-ratelimit-reset');
+            const remaining = res.headers.get('x-ratelimit-remaining');
+            const limit = res.headers.get('x-ratelimit-limit');
+            const requestId = res.headers.get('x-github-request-id');
+
+            state.lastReq = {
+              t: nowISO(),
+              step: stepName,
+              method,
+              path,
+              status: res.status,
+              duration_ms: dt,
+              ratelimit: { limit, remaining, reset },
+              request_id: requestId || null
+            };
+
+            let data = null;
+            const ct = res.headers.get('content-type') || '';
+            if (ct.includes('application/json')) {
+              data = await res.json().catch(() => null);
+            } else {
+              const text = await res.text().catch(() => '');
+              data = text ? { text } : null;
+            }
+
+            if (!res.ok) {
+              // Rate limit handling
+              if (res.status === 403 && remaining === '0' && reset) {
+                const resetMs = Number(reset) * 1000;
+                const when = isFinite(resetMs) ? new Date(resetMs).toLocaleString() : 'later';
+                const msg = `Rate limit exceeded. Reset at: ${when}`;
+                logErr(stepName, `${msg}\nStatus: ${res.status}\nRequest: ${method} ${path}\nRequest-ID: ${requestId || 'n/a'}`);
+                return { ok:false, status:res.status, data, rateLimited:true, reset: resetMs };
+              }
+
+              // Retry transient server errors
+              if (transient(res.status) && attempt < maxAttempts) {
+                const backoff = Math.round((400 * Math.pow(2, attempt)) + Math.random() * 250);
+                logWarn(stepName, `Transient error (${res.status}). Retrying in ${backoff}ms...\nRequest-ID: ${requestId || 'n/a'}`);
+                await new Promise(r => setTimeout(r, backoff));
+                continue;
+              }
+
+              const ghMsg = data && data.message ? data.message : 'Unknown error';
+              const detail = [
+                `GitHub message: ${ghMsg}`,
+                `Status: ${res.status}`,
+                `Request: ${method} ${path}`,
+                requestId ? `Request-ID: ${requestId}` : ''
+              ].filter(Boolean).join('\n');
+
+              return { ok:false, status:res.status, data, detail };
+            }
+
+            return { ok:true, status:res.status, data };
+
+          } catch (e) {
+            lastErr = e;
+            const isAbort = (e && e.name === 'AbortError');
+            if (isAbort) {
+              const msg = `Request aborted/timeout.\nRequest: ${method} ${path}`;
+              logErr(stepName, msg);
+              return { ok:false, status:0, data:null, detail: msg, aborted:true };
+            }
+
+            if (attempt < maxAttempts) {
+              const backoff = Math.round((450 * Math.pow(2, attempt)) + Math.random() * 250);
+              logWarn(stepName, `Network error. Retrying in ${backoff}ms...\n${String(e && e.message ? e.message : e)}`);
+              await new Promise(r => setTimeout(r, backoff));
+              continue;
+            }
+
+            const msg = `Network error.\nRequest: ${method} ${path}\n${String(e && e.message ? e.message : e)}`;
+            pushErr(e, 'ghFetch');
+            return { ok:false, status:0, data:null, detail: msg };
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+
+        pushErr(lastErr || 'Unknown', 'ghFetch.loop');
+        return { ok:false, status:0, data:null, detail:'Unknown request failure' };
+      }
+
+      function cancelInFlight() {
+        if (state.aborter) {
+          try { state.aborter.abort(); } catch {}
+          logWarn('Cancel requested', 'Attempted to abort in-flight request.');
+        }
+      }
+
+      /* =========================
+         GitHub Operations
+      ========================== */
+      async function ghGetViewerLogin(token) {
+        const r = await ghFetch('Verify token', '/user', { method:'GET', token, retry:true, timeoutMs: 20000 });
+        if (!r.ok) return r;
+        const login = r.data && r.data.login ? String(r.data.login) : '';
+        if (!login) return { ok:false, status:r.status, data:r.data, detail:'Could not determine token owner login.' };
+        return { ok:true, status:r.status, data:r.data, login };
+      }
+
+      async function ghGetRepo(owner, repo, token) {
+        return ghFetch('Get repo', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, { method:'GET', token, retry:true });
+      }
+
+      async function ghCreateRepo(repo, isPrivate, token) {
+        return ghFetch('Create repo', '/user/repos', {
+          method:'POST',
+          token,
+          retry:true,
+          body: { name: repo, private: !!isPrivate, auto_init: true }
+        });
+      }
+
+      async function ghGetBranch(owner, repo, branch, token) {
+        return ghFetch('Check branch', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches/${encodeURIComponent(branch)}`, {
+          method:'GET', token, retry:true
+        });
+      }
+
+      async function ghGetContent(owner, repo, path, branch, token) {
+        const q = branch ? `?ref=${encodeURIComponent(branch)}` : '';
+        return ghFetch('Get file SHA', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeURIComponent(path)}${q}`, {
+          method:'GET', token, retry:true
+        });
+      }
+
+      async function ghPutContent(owner, repo, path, branch, message, b64content, shaOrNull, token) {
+        const body = {
+          message,
+          content: b64content,
+          branch: branch
+        };
+        if (shaOrNull) body.sha = shaOrNull;
+        return ghFetch('Commit file', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeURIComponent(path)}`, {
+          method:'PUT', token, retry:true, body
+        });
+      }
+
+      async function ghGetPages(owner, repo, token) {
+        return ghFetch('Get Pages', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pages`, { method:'GET', token, retry:true });
+      }
+
+      async function ghCreatePages(owner, repo, branch, path, token) {
+        return ghFetch('Enable Pages', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pages`, {
+          method:'POST',
+          token,
+          retry:true,
+          body: { source: { branch, path } }
+        });
+      }
+
+      async function ghUpdatePages(owner, repo, branch, path, token) {
+        return ghFetch('Update Pages', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pages`, {
+          method:'PUT',
+          token,
+          retry:true,
+          body: { source: { branch, path } }
+        });
+      }
+
+      async function ghCreateGist(desc, filename, content, isPublic, token) {
+        return ghFetch('Create Gist', '/gists', {
+          method:'POST',
+          token,
+          retry:true,
+          body: {
+            description: desc || 'OmniPaste HTML Gist (Legal DNA)',
+            public: !!isPublic,
+            files: { [filename]: { content } }
+          }
+        });
+      }
+
+      function pagesPathNormalize(p) {
+        if (p === '/docs') return '/docs';
+        return '/';
+      }
+
+      async function enableOrUpdatePages(owner, repo, branch, path, token) {
+        // Try GET; if 404 -> POST; else PUT if needed
+        const existing = await ghGetPages(owner, repo, token);
+        if (existing.ok) {
+          const src = existing.data && existing.data.source ? existing.data.source : null;
+          const curBranch = src && src.branch ? String(src.branch) : '';
+          const curPath = src && src.path ? String(src.path) : '';
+          if (curBranch === branch && curPath === path) {
+            logOk('Pages already configured', `Branch: ${branch} · Path: ${path}`);
+            return { ok:true, data: existing.data, already:true };
+          }
+          const upd = await ghUpdatePages(owner, repo, branch, path, token);
+          if (!upd.ok) {
+            // Some repos may not allow PUT; treat as non-fatal but report.
+            logWarn('Pages update failed', upd.detail || 'Could not update Pages source. It may already be enabled with different settings.');
+            return { ok:false, data: upd.data, detail: upd.detail, nonfatal:true };
+          }
+          logOk('Pages updated', `Branch: ${branch} · Path: ${path}`);
+          return { ok:true, data: upd.data };
+        }
+
+        // If GET fails due to 404, try create
+        if (existing.status === 404) {
+          const cr = await ghCreatePages(owner, repo, branch, path, token);
+          if (cr.ok) {
+            logOk('Pages enabled', `Branch: ${branch} · Path: ${path}`);
+            return { ok:true, data: cr.data };
+          }
+
+          // If already enabled or conflict, treat as ok and proceed to poll
+          const msg = cr.data && cr.data.message ? String(cr.data.message) : '';
+          if (cr.status === 409 || cr.status === 422 || /already/i.test(msg)) {
+            logWarn('Pages already enabled', 'Proceeding to fetch Pages status.');
+            return { ok:true, data: cr.data, already:true };
+          }
+
+          return { ok:false, data: cr.data, detail: cr.detail || 'Failed to enable Pages.' };
+        }
+
+        // Other failures
+        return { ok:false, data: existing.data, detail: existing.detail || 'Failed to check Pages.' };
+      }
+
+      async function pollPages(owner, repo, token) {
+        const tries = 6;
+        for (let i = 0; i < tries; i++) {
+          const r = await ghGetPages(owner, repo, token);
+          if (r.ok) {
+            const htmlUrl = r.data && r.data.html_url ? String(r.data.html_url) : '';
+            const status = r.data && r.data.status ? String(r.data.status) : '';
+            if (htmlUrl) {
+              logOk('Pages URL available', `Status: ${status || 'unknown'}\nURL: ${htmlUrl}`);
+              return { ok:true, url: htmlUrl, status, data: r.data };
+            }
+          }
+          const backoff = Math.round(700 + (i * 600) + Math.random() * 350);
+          logInfo('Pages building', `Polling Pages status… (${i+1}/${tries}) waiting ${backoff}ms`);
+          await new Promise(res => setTimeout(res, backoff));
+        }
+        return { ok:false, detail:'Pages URL not available yet. Try again later.' };
+      }
+
+      async function pushToGitHub() {
+        if (!requireConsentOrShow()) return;
+
+        const repoV = validateRepoName(el.repoInput.value);
+        if (!repoV.ok) {
+          logErr('Invalid repo name', repoV.reason);
+          setStatus('error', 'Invalid repo name');
+          return;
+        }
+
+        // Promote token to memory for operation if user pasted it
+        const opToken = state.token || getTokenFromInputIfPresent();
+        if (!opToken) {
+          logErr('Missing token', 'Unlock token or paste token into the token field.');
+          setStatus('error', 'Missing token');
+          return;
+        }
+
+        const htmlRaw = String(el.htmlInput.value || '');
+        if (!htmlRaw.trim()) {
+          logErr('Missing HTML', 'Paste HTML into the editor first.');
+          setStatus('error', 'Missing HTML');
+          return;
+        }
+
+        setWorking(true);
+        setStatus('working', 'Starting push');
+
+        try {
+          // Verify token owner (canonical owner)
+          const viewer = await ghGetViewerLogin(opToken);
+          if (!viewer.ok) {
+            logErr('Token verification failed', viewer.detail || 'Could not verify token.');
+            setStatus('error', 'Token verification failed');
+            return;
+          }
+          const owner = viewer.login;
+          if (el.userInput.value.trim() !== owner) {
+            el.userInput.value = owner;
+            logInfo('Owner normalized', `Using token owner as repo owner: ${owner}`);
+          }
+
+          const repo = repoV.value;
+          const isPrivate = !!el.isPrivate.checked;
+
+          // Ensure repo exists
+          let repoInfo = await ghGetRepo(owner, repo, opToken);
+          if (!repoInfo.ok && repoInfo.status === 404) {
+            const created = await ghCreateRepo(repo, isPrivate, opToken);
+            if (!created.ok) {
+              // If "already exists" happens, proceed
+              const msg = created.data && created.data.message ? String(created.data.message) : '';
+              if (created.status === 422 && /name already exists/i.test(msg)) {
+                logWarn('Repo exists', 'Repo already exists. Proceeding to update.');
+              } else {
+                logErr('Repo creation failed', created.detail || msg || 'Unknown error creating repo.');
+                setStatus('error', 'Repo creation failed');
+                return;
+              }
+            } else {
+              logOk('Repo created', `Repo ${owner}/${repo} created.`);
+            }
+            repoInfo = await ghGetRepo(owner, repo, opToken);
+          }
+
+          if (!repoInfo.ok) {
+            logErr('Repo access failed', repoInfo.detail || 'Could not access repo.');
+            setStatus('error', 'Repo access failed');
+            return;
+          }
+
+          const defaultBranch = repoInfo.data && repoInfo.data.default_branch ? String(repoInfo.data.default_branch) : 'main';
+          let branch = String(el.branchInput.value || '').trim();
+          if (!branch) branch = defaultBranch;
+
+          // Validate branch exists; fallback to default
+          const brCheck = await ghGetBranch(owner, repo, branch, opToken);
+          if (!brCheck.ok) {
+            if (branch !== defaultBranch) {
+              logWarn('Branch not found', `Branch "${branch}" not found. Falling back to default: "${defaultBranch}".`);
+              branch = defaultBranch;
+            }
+          }
+
+          // Pages path selection
+          const pagesPath = pagesPathNormalize(el.pagesPath.value);
+
+          // If using /docs, commit index.html under docs as well (simple compatibility)
+          // We'll map commit targets:
+          // - Always commit "index.html" at root
+          // - If /docs selected, also commit a copy at "docs/index.html" unless user already added it explicitly
+          const commitMessage = `OmniPaste commit (LEGAL-DNA) · ${new Date().toLocaleString()}`;
+
+          // Build commit list from files model
+          const commitList = [];
+          for (const f of state.files) {
+            const safe = ensureFilenameSafe(f.name);
+            if (!safe.ok) {
+              logErr('Invalid filename', `${f.name}: ${safe.reason}`);
+              setStatus('error', 'Invalid filename');
+              return;
+            }
+
+            let bytes = null;
+            if (f.kind === 'binary') {
+              bytes = f.bytes;
+              if (!bytes || !bytes.length) {
+                logErr('Empty binary file', `Binary file has no bytes: ${safe.value}`);
+                setStatus('error', 'Empty binary file');
+                return;
+              }
+            } else {
+              const content = f.source === 'editor' ? f.getContent() : String(f.content || '');
+              bytes = new TextEncoder().encode(content);
+            }
+
+            commitList.push({
+              path: safe.value,
+              kind: f.kind,
+              bytes
+            });
+          }
+
+          if (pagesPath === '/docs') {
+            const already = commitList.some(x => x.path.toLowerCase() === 'docs/index.html');
+            if (!already) {
+              const injected = buildInjectedHtmlForActions();
+              commitList.push({
+                path: 'docs/index.html',
+                kind: 'text',
+                bytes: new TextEncoder().encode(injected)
+              });
+              logInfo('Pages /docs helper', 'Added docs/index.html copy for Pages source /docs.');
+            }
+          }
+
+          // Commit each file with SHA handling
+          for (const item of commitList) {
+            const b64 = bytesToB64(item.bytes);
+            const shaRes = await ghGetContent(owner, repo, item.path, branch, opToken);
+            let sha = null;
+            if (shaRes.ok && shaRes.data && shaRes.data.sha) {
+              sha = String(shaRes.data.sha);
+            } else if (!shaRes.ok && shaRes.status !== 404) {
+              logWarn('SHA fetch failed', shaRes.detail || `Could not fetch SHA for ${item.path}. Attempting PUT anyway.`);
+            }
+
+            const put = await ghPutContent(owner, repo, item.path, branch, commitMessage, b64, sha, opToken);
+            if (!put.ok) {
+              logErr('Commit failed', `File: ${item.path}\n${put.detail || 'Unknown commit error'}`);
+              setStatus('error', 'Commit failed');
+              return;
+            }
+            logOk('Committed', `File: ${item.path}`);
+          }
+
+          // Enable/update Pages
+          const pages = await enableOrUpdatePages(owner, repo, branch, pagesPath, opToken);
+          if (!pages.ok && !pages.nonfatal) {
+            logErr('Pages failed', pages.detail || 'Failed to enable/update Pages.');
+            // Non-fatal: repo push succeeded; continue to surface this clearly.
+            el.pushResultBox.style.display = 'block';
+            el.pushResultBox.className = 'warnbox';
+            el.pushResultBox.textContent = 'Repo push completed, but Pages enable/update failed. See logs for details.';
+            setStatus('warn', 'Push done; Pages failed');
+            return;
+          }
+
+          // Poll pages for URL
+          const polled = await pollPages(owner, repo, opToken);
+          let pagesUrl = '';
+          if (polled.ok) pagesUrl = polled.url;
+
+          el.pushResultBox.style.display = 'block';
+          el.pushResultBox.className = 'okbox';
+          el.pushResultBox.innerHTML = '';
+
+          const boxTitle = document.createElement('div');
+          boxTitle.style.fontWeight = '900';
+          boxTitle.textContent = 'Deploy complete';
+
+          const boxText = document.createElement('div');
+          boxText.className = 'mono';
+          boxText.style.marginTop = '6px';
+          boxText.textContent = pagesUrl ? `Pages URL: ${pagesUrl}` : 'Pages URL: (not available yet)';
+
+          const actions = document.createElement('div');
+          actions.className = 'row';
+          actions.style.marginTop = '10px';
+
+          const btnCopy = document.createElement('button');
+          btnCopy.className = 'btn';
+          btnCopy.type = 'button';
+          btnCopy.textContent = 'Copy URL';
+          btnCopy.disabled = !pagesUrl;
+          btnCopy.addEventListener('click', async () => {
+            if (!pagesUrl) return;
+            await copyTextWithFallback(pagesUrl);
+            logOk('Copied Pages URL', pagesUrl);
+          });
+
+          const btnOpen = document.createElement('button');
+          btnOpen.className = 'btn';
+          btnOpen.type = 'button';
+          btnOpen.textContent = 'Open URL';
+          btnOpen.disabled = !pagesUrl;
+          btnOpen.addEventListener('click', () => {
+            if (!pagesUrl) return;
+            window.open(pagesUrl, '_blank', 'noopener,noreferrer');
+          });
+
+          actions.appendChild(btnCopy);
+          actions.appendChild(btnOpen);
+
+          el.pushResultBox.appendChild(boxTitle);
+          el.pushResultBox.appendChild(boxText);
+          el.pushResultBox.appendChild(actions);
+
+          // Optional auto-copy (explicit opt-in)
+          if (state.prefs.autoCopy && pagesUrl) {
+            try {
+              await copyTextWithFallback(pagesUrl);
+              logOk('Auto-copied Pages URL (opt-in)', pagesUrl);
+            } catch {
+              logWarn('Auto-copy failed', 'Clipboard write was blocked in this context.');
+            }
+          }
+
+          setStatus('done', 'Push complete');
+          toastFooter('Push complete · Check Logs for details');
+
+        } catch (e) {
+          pushErr(e, 'pushToGitHub');
+          logErr('Push crashed', String(e && e.message ? e.message : e));
+          setStatus('error', 'Push crashed');
+        } finally {
+          setWorking(false);
+          refreshDiagnosticsText(false);
+        }
+      }
+
+      async function createGist() {
+        if (!requireConsentOrShow()) return;
+
+        const opToken = state.token || getTokenFromInputIfPresent();
+        if (!opToken) {
+          logErr('Missing token', 'Unlock token or paste token into the token field.');
+          setStatus('error', 'Missing token');
+          return;
+        }
+
+        const htmlRaw = String(el.htmlInput.value || '');
+        if (!htmlRaw.trim()) {
+          logErr('Missing HTML', 'Paste HTML into the editor first.');
+          setStatus('error', 'Missing HTML');
+          return;
+        }
+
+        const filenameRaw = String(el.gistFileName.value || '').trim() || 'index.html';
+        const safe = ensureFilenameSafe(filenameRaw);
+        if (!safe.ok) {
+          logErr('Invalid gist filename', safe.reason);
+          setStatus('error', 'Invalid gist filename');
+          return;
+        }
+
+        setWorking(true);
+        setStatus('working', 'Starting Gist');
+
+        try {
+          const viewer = await ghGetViewerLogin(opToken);
+          if (!viewer.ok) {
+            logErr('Token verification failed', viewer.detail || 'Could not verify token.');
+            setStatus('error', 'Token verification failed');
+            return;
+          }
+
+          const injected = buildInjectedHtmlForActions();
+          const desc = String(el.gistDesc.value || '').trim() || 'OmniPaste HTML Gist (Legal DNA)';
+          const isPublic = !!el.gistPublic.checked;
+
+          const r = await ghCreateGist(desc, safe.value, injected, isPublic, opToken);
+          if (!r.ok) {
+            logErr('Gist failed', r.detail || 'Failed to create gist.');
+            setStatus('error', 'Gist failed');
+            return;
+          }
+
+          const url = r.data && r.data.html_url ? String(r.data.html_url) : '';
+          if (!url) {
+            logWarn('Gist created (no URL)', 'Gist created but html_url missing in response.');
+          } else {
+            logOk('Gist created', url);
+          }
+
+          el.gistResultBox.style.display = 'block';
+          el.gistResultBox.className = 'okbox';
+          el.gistResultBox.innerHTML = '';
+
+          const t = document.createElement('div');
+          t.style.fontWeight = '900';
+          t.textContent = 'Gist created';
+
+          const u = document.createElement('div');
+          u.className = 'mono';
+          u.style.marginTop = '6px';
+          u.textContent = url ? `URL: ${url}` : 'URL: (missing)';
+
+          const actions = document.createElement('div');
+          actions.className = 'row';
+          actions.style.marginTop = '10px';
+
+          const btnCopy = document.createElement('button');
+          btnCopy.className = 'btn';
+          btnCopy.type = 'button';
+          btnCopy.textContent = 'Copy URL';
+          btnCopy.disabled = !url;
+          btnCopy.addEventListener('click', async () => {
+            if (!url) return;
+            await copyTextWithFallback(url);
+            logOk('Copied Gist URL', url);
+          });
+
+          const btnOpen = document.createElement('button');
+          btnOpen.className = 'btn';
+          btnOpen.type = 'button';
+          btnOpen.textContent = 'Open URL';
+          btnOpen.disabled = !url;
+          btnOpen.addEventListener('click', () => {
+            if (!url) return;
+            window.open(url, '_blank', 'noopener,noreferrer');
+          });
+
+          actions.appendChild(btnCopy);
+          actions.appendChild(btnOpen);
+
+          el.gistResultBox.appendChild(t);
+          el.gistResultBox.appendChild(u);
+          el.gistResultBox.appendChild(actions);
+
+          if (state.prefs.autoCopy && url) {
+            try {
+              await copyTextWithFallback(url);
+              logOk('Auto-copied Gist URL (opt-in)', url);
+            } catch {
+              logWarn('Auto-copy failed', 'Clipboard write was blocked in this context.');
+            }
+          }
+
+          setStatus('done', 'Gist complete');
+          toastFooter('Gist complete · Check Logs for details');
+
+        } catch (e) {
+          pushErr(e, 'createGist');
+          logErr('Gist crashed', String(e && e.message ? e.message : e));
+          setStatus('error', 'Gist crashed');
+        } finally {
+          setWorking(false);
+          refreshDiagnosticsText(false);
+        }
+      }
+
+      /* =========================
+         Token Actions / UI
+      ========================== */
+      function refreshTokenUI() {
+        el.tokenInput.type = state.prefs.showToken ? 'text' : 'password';
+        const st = state.token ? `${state.tokenSource}` : 'none';
+        el.tokenStatePill.textContent = `TOKEN: ${st}`;
+      }
+
+      function lockToken() {
+        // clears only in-memory token (and session token if sessionOnly is enabled)
+        setTokenState(null, 'none');
+        if (state.prefs.sessionOnly) clearSessionToken();
+        el.tokenInput.value = '';
+        logInfo('Token locked', 'In-memory token cleared. (Encrypted vault remains if enabled.)');
+        refreshTokenUI();
+      }
+
+      function clearTokenEverywhere() {
+        lockToken();
+        clearSessionToken();
+        clearVault();
+        logWarn('Token cleared', 'Removed token from memory, session, and encrypted vault.');
+      }
+
+      function showTokenModal(mode) {
+        // mode: 'encrypt' | 'decrypt'
+        openModal(el.tokenModal);
+        el.passphraseInput.value = '';
+        el.passphraseConfirm.value = '';
+        el.passphraseConfirmLabel.style.display = (mode === 'encrypt') ? '' : 'none';
+
+        if (mode === 'encrypt') {
+          el.tokenModalMsg.className = 'infobox';
+          el.tokenModalMsg.textContent = 'Create a passphrase to encrypt and store your token locally.';
+          el.btnTokenModalActionPrimary.textContent = 'Encrypt & Save';
+          el.btnTokenModalActionSecondary.style.display = '';
+          el.btnTokenModalActionSecondary.textContent = 'Use session only';
+          el.btnTokenModalActionSecondary.onclick = () => {
+            // switch to session only
+            state.prefs.sessionOnly = true;
+            state.prefs.rememberToken = false;
+            el.tglSessionOnly.checked = true;
+            el.tglRememberToken.checked = false;
+            savePrefs();
+            closeModal(el.tokenModal);
+            logInfo('Session-only selected', 'Token will be stored in session only (if saved).');
+          };
+
+          el.btnTokenModalActionPrimary.onclick = async () => {
+            const pass = String(el.passphraseInput.value || '');
+            const pass2 = String(el.passphraseConfirm.value || '');
+            if (!pass || pass.length < 8) {
+              el.tokenModalMsg.className = 'errbox';
+              el.tokenModalMsg.textContent = 'Passphrase too short. Use at least 8 characters.';
+              return;
+            }
+            if (pass !== pass2) {
+              el.tokenModalMsg.className = 'errbox';
+              el.tokenModalMsg.textContent = 'Passphrase confirm mismatch.';
+              return;
+            }
+
+            const t = state.token || getTokenFromInputIfPresent();
+            if (!t) {
+              el.tokenModalMsg.className = 'errbox';
+              el.tokenModalMsg.textContent = 'No token available. Paste token into the token field first.';
+              return;
+            }
+
+            try {
+              await encryptTokenToVault(t, pass);
+              state.prefs.rememberToken = true;
+              state.prefs.sessionOnly = false;
+              el.tglRememberToken.checked = true;
+              el.tglSessionOnly.checked = false;
+              savePrefs();
+              setTokenState(t, 'vault');
+              closeModal(el.tokenModal);
+              logOk('Token saved (encrypted)', 'Token encrypted and stored locally.');
+            } catch (e) {
+              pushErr(e, 'encryptToken');
+              el.tokenModalMsg.className = 'errbox';
+              el.tokenModalMsg.textContent = `Encrypt failed: ${String(e && e.message ? e.message : e)}`;
+            } finally {
+              refreshTokenUI();
+            }
+          };
+
+        } else {
+          el.tokenModalMsg.className = 'infobox';
+          el.tokenModalMsg.textContent = vaultExists()
+            ? 'Enter passphrase to decrypt the stored token.'
+            : 'No encrypted token stored. Use “Save Token” with Remember enabled.';
+          el.btnTokenModalActionPrimary.textContent = 'Unlock';
+          el.btnTokenModalActionSecondary.style.display = 'none';
+          el.btnTokenModalActionPrimary.onclick = async () => {
+            const pass = String(el.passphraseInput.value || '');
+            if (!pass) {
+              el.tokenModalMsg.className = 'errbox';
+              el.tokenModalMsg.textContent = 'Passphrase is required.';
+              return;
+            }
+            try {
+              const t = await decryptTokenFromVault(pass);
+              if (!t) throw new Error('Decrypted token is empty.');
+              setTokenState(t, 'vault');
+              closeModal(el.tokenModal);
+              logOk('Token unlocked', 'Encrypted token decrypted into memory.');
+            } catch (e) {
+              pushErr(e, 'decryptToken');
+              el.tokenModalMsg.className = 'errbox';
+              el.tokenModalMsg.textContent = `Unlock failed: ${String(e && e.message ? e.message : e)}`;
+            } finally {
+              refreshTokenUI();
+            }
+          };
+        }
+      }
+
+      async function saveTokenAccordingToMode() {
+        const t = getTokenFromInputIfPresent() || state.token;
+        if (!t) {
+          logErr('No token to save', 'Paste token into the token field first.');
+          return;
+        }
+
+        // Apply toggles
+        state.prefs.rememberToken = !!el.tglRememberToken.checked;
+        state.prefs.sessionOnly = !!el.tglSessionOnly.checked;
+        state.prefs.showToken = !!el.tglShowToken.checked;
+        state.prefs.autofillToken = !!el.tglAutofillToken.checked;
+        state.prefs.autoCopy = !!el.tglAutoCopy.checked;
+        state.prefs.previewScripts = !!el.tglPreviewScripts.checked;
+        state.prefs.injectLegal = !!el.tglInject.checked;
+        enforceTokenModeExclusivity();
+        savePrefs();
+
+        if (state.prefs.sessionOnly) {
+          sessionStorage.setItem(SESSION_TOKEN_KEY, t);
+          setTokenState(t, 'session');
+          // keep input empty unless autofill opted in
+          if (!state.prefs.autofillToken) el.tokenInput.value = '';
+          logOk('Token saved (session)', 'Token stored in sessionStorage (not visible unless autofill enabled).');
+          refreshTokenUI();
+          return;
+        }
+
+        if (state.prefs.rememberToken) {
+          if (!cryptoAvailable()) {
+            logErr('WebCrypto unavailable', 'Cannot encrypt token in this environment. Use session-only mode instead.');
+            return;
+          }
+          // prompt passphrase
+          setTokenState(t, 'memory');
+          showTokenModal('encrypt');
+          return;
+        }
+
+        // memory only
+        setTokenState(t, 'memory');
+        if (!state.prefs.autofillToken) el.tokenInput.value = '';
+        logInfo('Token stored in memory only', 'Token is available for this session until Lock/Clear/refresh.');
+        refreshTokenUI();
+      }
+
+      /* =========================
+         Diagnostics
+      ========================== */
+      async function buildDiagnostics() {
+        const ua = navigator.userAgent || '';
+        const platform = navigator.platform || '';
+        const lang = navigator.language || '';
+        const online = navigator.onLine;
+
+        let storageEstimate = null;
+        if (navigator.storage && navigator.storage.estimate) {
+          try { storageEstimate = await navigator.storage.estimate(); } catch {}
+        }
+
+        const lsOk = (() => {
+          try {
+            const k = '__t';
+            localStorage.setItem(k, '1');
+            localStorage.removeItem(k);
+            return true;
+          } catch { return false; }
+        })();
+
+        const ssOk = (() => {
+          try {
+            const k = '__t';
+            sessionStorage.setItem(k, '1');
+            sessionStorage.removeItem(k);
+            return true;
+          } catch { return false; }
+        })();
+
+        const diag = {
+          app: { version: APP_VERSION, build_stamp: BUILD_STAMP },
+          consent_ok: state.consentOk,
+          prefs: state.prefs,
+          token_state: { present: !!state.token, source: state.tokenSource, vault_present: vaultExists() },
+          env: { ua, platform, lang, online },
+          storage: {
+            localStorage_ok: lsOk,
+            sessionStorage_ok: ssOk,
+            estimate: storageEstimate
+              ? { quota: storageEstimate.quota || null, usage: storageEstimate.usage || null }
+              : null
+          },
+          last_request: state.lastReq,
+          recent_errors: state.errRing.slice(-MAX_RING)
+        };
+
+        return diag;
+      }
+
+      async function refreshDiagnosticsText(openIfNeeded) {
+        try {
+          const diag = await buildDiagnostics();
+          el.diagText.textContent = JSON.stringify(diag, null, 2);
+          if (openIfNeeded) openModal(el.diagModal);
+        } catch (e) {
+          pushErr(e, 'diagnostics');
+          el.diagText.textContent = 'Diagnostics failed.';
+        }
+      }
+
+      /* =========================
+         Event Wiring
+      ========================== */
+      function wireEvents() {
+        // Header buttons
+        el.btnDiagnostics.addEventListener('click', () => refreshDiagnosticsText(true));
+        el.btnScopes.addEventListener('click', () => openModal(el.scopesModal));
+        el.btnConsent.addEventListener('click', () => openModal(el.legalModal));
+
+        // Consent modal
+        el.btnCloseLegal.addEventListener('click', () => closeModal(el.legalModal));
+        el.btnDeclineConsent.addEventListener('click', () => {
+          setConsent(false);
+          closeModal(el.legalModal);
+        });
+        el.btnAgreeConsent.addEventListener('click', () => {
+          setConsent(true);
+          closeModal(el.legalModal);
+        });
+
+        // Token modal close
+        el.btnCloseTokenModal.addEventListener('click', () => closeModal(el.tokenModal));
+
+        // Scopes modal close
+        el.btnCloseScopes.addEventListener('click', () => closeModal(el.scopesModal));
+        el.btnCloseScopes2.addEventListener('click', () => closeModal(el.scopesModal));
+
+        // Diagnostics modal close
+        el.btnCloseDiag.addEventListener('click', () => closeModal(el.diagModal));
+        el.btnRefreshDiag.addEventListener('click', () => refreshDiagnosticsText(false));
+        el.btnCopyDiag.addEventListener('click', async () => {
+          await copyTextWithFallback(el.diagText.textContent || '');
+          logOk('Copied diagnostics', 'Diagnostics JSON copied to clipboard.');
+        });
+
+        // Dropzone drag/drop (best effort)
+        el.dropzone.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          el.dropzone.classList.add('dragover');
+        });
+        el.dropzone.addEventListener('dragleave', () => el.dropzone.classList.remove('dragover'));
+        el.dropzone.addEventListener('drop', async (e) => {
+          e.preventDefault();
+          el.dropzone.classList.remove('dragover');
+          const file = e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files[0] : null;
+          if (!file) return;
+          try {
+            const text = await file.text();
+            el.htmlInput.value = text;
+            el.loadedFileHint.textContent = `Loaded: ${file.name} (${Math.round(new Blob([text]).size / 1024)} KB)`;
+            logOk('HTML loaded', file.name);
+          } catch {
+            logErr('Drop load failed', 'Could not read dropped file.');
+          }
+        });
+
+        // Dropzone tap to pick
+        el.dropzone.addEventListener('click', () => el.filePickHtml.click());
+        el.dropzone.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            el.filePickHtml.click();
+          }
+        });
+
+        el.btnPickHtml.addEventListener('click', (e) => {
+          e.stopPropagation();
+          el.filePickHtml.click();
+        });
+
+        el.filePickHtml.addEventListener('change', async () => {
+          const file = el.filePickHtml.files && el.filePickHtml.files[0] ? el.filePickHtml.files[0] : null;
+          if (!file) return;
+          try {
+            const text = await file.text();
+            el.htmlInput.value = text;
+            el.loadedFileHint.textContent = `Loaded: ${file.name} (${Math.round(new Blob([text]).size / 1024)} KB)`;
+            logOk('HTML loaded', file.name);
+            el.filePickHtml.value = '';
+          } catch {
+            logErr('Pick load failed', 'Could not read selected file.');
+          }
+        });
+
+        // Validate
+        el.btnValidate.addEventListener('click', () => {
+          const raw = String(el.htmlInput.value || '');
+          const injected = state.prefs.injectLegal ? injectLegalDNA(raw) : raw;
+          const v = basicValidateHtml(injected);
+
+          const lines = [];
+          lines.push(`Size: ~${Math.round(v.sizeBytes/1024)} KB`);
+          if (v.warnings.length) {
+            lines.push('Warnings:');
+            for (const w of v.warnings) lines.push(`- ${w}`);
+          } else {
+            lines.push('No warnings detected.');
+          }
+
+          // Validate extra files too
+          for (const f of state.files) {
+            if (f.source === 'editor') continue;
+            const safe = ensureFilenameSafe(f.name);
+            if (!safe.ok) lines.push(`File warning: ${f.name} → ${safe.reason}`);
+            if (f.kind === 'text') {
+              const sz = new Blob([String(f.content || '')]).size;
+              if (sz > 900_000) lines.push(`File warning: ${f.name} is large (~${Math.round(sz/1024)} KB).`);
+            } else if (f.kind === 'binary') {
+              const sz = f.bytes ? f.bytes.length : 0;
+              if (sz > 900_000) lines.push(`File warning: ${f.name} is large (~${Math.round(sz/1024)} KB).`);
+            }
+          }
+
+          el.validateBox.style.display = 'block';
+          el.validateBox.className = v.warnings.length ? 'warnbox' : 'okbox';
+          el.validateBox.textContent = lines.join('\n');
+          logInfo('Validate', lines.join('\n'));
+        });
+
+        // Inject + Preview
+        el.tglInject.addEventListener('change', () => {
+          state.prefs.injectLegal = !!el.tglInject.checked;
+          savePrefs();
+        });
+
+        el.tglPreviewScripts.addEventListener('change', () => {
+          updatePreviewSandbox();
+          // refresh preview to apply new sandbox rules
+          if (state.previewUrl) refreshPreview();
+        });
+
+        el.btnInjectPreview.addEventListener('click', () => {
+          updatePreviewSandbox();
+          refreshPreview();
+        });
+
+        el.btnOpenPreviewTab.addEventListener('click', () => openPreviewInTab());
+        el.btnRefreshPreview.addEventListener('click', () => refreshPreview());
+        el.btnClearPreview.addEventListener('click', () => clearPreview());
+
+        // Export injected
+        el.btnExportHtml.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          await exportInjectedHtml();
+        });
+
+        // Files
+        el.btnAddTextFile.addEventListener('click', () => addTextFile('manifest.json', '{\n  \n}\n'));
+        el.btnAddBinaryFile.addEventListener('click', () => el.filePickBinary.click());
+        el.filePickBinary.addEventListener('change', () => {
+          const file = el.filePickBinary.files && el.filePickBinary.files[0] ? el.filePickBinary.files[0] : null;
+          if (file) addBinaryFileFromPick(file);
+          el.filePickBinary.value = '';
+        });
+
+        // Token toggles
+        el.tglRememberToken.addEventListener('change', () => {
+          state.prefs.rememberToken = !!el.tglRememberToken.checked;
+          if (state.prefs.rememberToken) {
+            state.prefs.sessionOnly = false;
+            el.tglSessionOnly.checked = false;
+          }
+          savePrefs();
+        });
+
+        el.tglSessionOnly.addEventListener('change', () => {
+          state.prefs.sessionOnly = !!el.tglSessionOnly.checked;
+          if (state.prefs.sessionOnly) {
+            state.prefs.rememberToken = false;
+            el.tglRememberToken.checked = false;
+          }
+          savePrefs();
+        });
+
+        el.tglShowToken.addEventListener('change', () => {
+          state.prefs.showToken = !!el.tglShowToken.checked;
+          el.tokenInput.type = state.prefs.showToken ? 'text' : 'password';
+          savePrefs();
+        });
+
+        el.tglAutofillToken.addEventListener('change', () => {
+          state.prefs.autofillToken = !!el.tglAutofillToken.checked;
+          savePrefs();
+          // Apply immediately
+          if (state.prefs.autofillToken && state.token) el.tokenInput.value = state.token;
+          if (!state.prefs.autofillToken) el.tokenInput.value = '';
+        });
+
+        el.tglAutoCopy.addEventListener('change', () => {
+          state.prefs.autoCopy = !!el.tglAutoCopy.checked;
+          savePrefs();
+        });
+
+        // Token actions
+        el.btnSaveToken.addEventListener('click', () => saveTokenAccordingToMode());
+        el.btnUnlockToken.addEventListener('click', () => {
+          if (!vaultExists()) {
+            logWarn('No vault', 'No encrypted token stored. Enable “Remember token” then Save Token.');
+          }
+          showTokenModal('decrypt');
+        });
+        el.btnLockToken.addEventListener('click', () => lockToken());
+        el.btnClearToken.addEventListener('click', () => clearTokenEverywhere());
+
+        // Push / Cancel
+        el.btnPush.addEventListener('click', () => pushToGitHub());
+        el.btnCancel.addEventListener('click', () => cancelInFlight());
+
+        // Gist
+        el.btnGist.addEventListener('click', () => createGist());
+
+        // Logs
+        el.btnClearLog.addEventListener('click', () => {
+          el.logList.innerHTML = '';
+          logInfo('Log cleared', 'Log was cleared by user action.');
+        });
+
+        el.btnCopyLog.addEventListener('click', async () => {
+          const lines = [];
+          const items = Array.from(el.logList.querySelectorAll('details.logitem'));
+          for (const it of items.reverse()) {
+            const sum1 = it.querySelector('.line1')?.textContent || '';
+            const sum2 = it.querySelector('.line2')?.textContent || '';
+            const body = it.querySelector('.logbody')?.textContent || '';
+            lines.push(`[${sum1}] ${sum2}`.trim());
+            if (body) lines.push(body.trim());
+            lines.push('');
+          }
+          await copyTextWithFallback(lines.join('\n'));
+          logOk('Copied log', 'Log copied to clipboard.');
+        });
+      }
+
+      /* =========================
+         Init
+      ========================== */
+      function init() {
+        el.buildLine.textContent = `Build: ${APP_VERSION} · ${BUILD_STAMP} · Baxter, MN`;
+        loadPrefs();
+        updatePreviewSandbox();
+        loadConsent();
+
+        // Apply prefs to UI
+        el.gistDesc.value = el.gistDesc.value || 'OmniPaste HTML Gist (Legal DNA)';
+        el.gistFileName.value = el.gistFileName.value || 'index.html';
+
+        // Files model
+        resetFilesModel();
+
+        // Token: load session token (memory only, never visible unless autofill enabled)
+        if (state.prefs.sessionOnly) tryLoadSessionTokenToMemory();
+
+        // Consent modal auto-show only if needed for network actions (still accessible via Legal button)
+        if (!state.consentOk) {
+          // Do not block offline use; just mark status
+          setStatus('warn', 'Consent not granted');
+          toastFooter('Consent not granted · Offline features available · Push/Gist will prompt');
+        } else {
+          setStatus('ready', 'Idle');
+        }
+
+        refreshTokenUI();
+        wireEvents();
+        refreshDiagnosticsText(false);
+
+        logInfo('OmniPaste vNext ready', 'Offline UI loaded. Network restricted to GitHub API only.');
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
